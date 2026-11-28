@@ -1,11 +1,13 @@
 """Home Assistant integration for Botslab Vacuum Robots."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
 from typing import Any, TypeAlias
 
+from homeassistant.components import websocket_api
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
@@ -100,6 +102,7 @@ from .const import (
     SERVICE_WASH_MOP,
 )
 from .coordinator import BotslabRuntimeData, BotslabVacuumCoordinator
+from .models import floor_map_entries
 from .qpush import BotslabChinaQPush, BotslabQPush
 
 _LOGGER = logging.getLogger(__name__)
@@ -210,6 +213,112 @@ async def _run_due_routines(
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
+def _resolve_device_by_entity_id(
+    hass: HomeAssistant, entity_id: str
+) -> tuple[BotslabVacuumCoordinator, Any] | None:
+    """Safely resolve a Home Assistant entity_id to its Botslab coordinator and device."""
+    all_vacuums: list[tuple[BotslabVacuumCoordinator, Any]] = []
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        runtime: BotslabRuntimeData | None = getattr(entry, "runtime_data", None)
+        if runtime and runtime.coordinator and runtime.coordinator.data:
+            for dev in runtime.coordinator.data.values():
+                all_vacuums.append((runtime.coordinator, dev))
+
+    if not all_vacuums:
+        return None
+
+    entities = er.async_get(hass)
+    devices = dr.async_get(hass)
+    registry_entry = entities.async_get(entity_id)
+    if registry_entry and registry_entry.device_id:
+        device_entry = devices.async_get(registry_entry.device_id)
+        serial = next(
+            (
+                identifier
+                for domain, identifier in (device_entry.identifiers if device_entry else ())
+                if domain == DOMAIN
+            ),
+            None,
+        )
+        entry = (
+            hass.config_entries.async_get_entry(registry_entry.config_entry_id)
+            if registry_entry.config_entry_id
+            else None
+        )
+        runtime = getattr(entry, "runtime_data", None)
+        device = runtime.coordinator.data.get(serial) if runtime and serial else None
+        if runtime and device:
+            return (runtime.coordinator, device)
+
+    low_id = entity_id.lower().replace("vacuum.", "")
+    for coord, dev in all_vacuums:
+        sn = dev.device_name.lower()
+        title = dev.device_title.lower()
+        slug_title = title.replace(" ", "_").replace("-", "_")
+        if (
+            entity_id == dev.device_name
+            or low_id == sn
+            or low_id == title
+            or low_id == slug_title
+            or low_id.endswith(sn)
+            or sn in low_id
+        ):
+            return (coord, dev)
+
+    if len(all_vacuums) == 1:
+        return all_vacuums[0]
+    return None
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/map_preview",
+        vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+        vol.Optional(ATTR_MAP_ID): vol.Coerce(str),
+    }
+)
+@websocket_api.async_response
+async def ws_get_map_preview(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return on-demand cached PNG preview(s) for active and saved floor maps."""
+    entity_id = msg[ATTR_ENTITY_ID]
+    resolved = _resolve_device_by_entity_id(hass, entity_id)
+    if resolved is None:
+        connection.send_error(msg["id"], "not_found", f"Botslab device not found for {entity_id}")
+        return
+
+    coordinator, dev = resolved
+    map_id = msg.get(ATTR_MAP_ID)
+    if map_id is not None and str(map_id).strip():
+        result = await coordinator.async_get_map_preview(dev.device_name, str(map_id).strip())
+        connection.send_result(msg["id"], result)
+        return
+
+    entries = floor_map_entries(dev.saved_maps, dev.current_map_id)
+    sem = asyncio.Semaphore(4)
+
+    async def _fetch_one(entry_item: dict[str, Any]) -> dict[str, Any]:
+        async with sem:
+            return await coordinator.async_get_map_preview(
+                dev.device_name, str(entry_item["id"])
+            )
+
+    previews = await asyncio.gather(*(_fetch_one(item) for item in entries))
+    connection.send_result(msg["id"], {"previews": list(previews)})
+
+
+def _register_websocket_api(hass: HomeAssistant) -> None:
+    """Register Botslab WebSocket commands once per Home Assistant instance."""
+    store = hass.data.setdefault(DOMAIN, {})
+    if store.get("_ws_registered"):
+        return
+    store["_ws_registered"] = True
+    websocket_api.async_register_command(hass, ws_get_map_preview)
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Botslab Vacuum domain.
 
@@ -218,11 +327,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     not re-registered when another entry is added.
     """
     _register_services(hass)
+    _register_websocket_api(hass)
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> bool:
     """Set up Botslab Vacuum from a config entry."""
+    _register_websocket_api(hass)
     await _register_frontend(hass)
     session = async_get_clientsession(hass)
     region = entry.data.get(CONF_REGION, DEFAULT_REGION)

@@ -241,6 +241,18 @@ def _unwrap_recorded_maps_list(raw_maps: Any) -> list[Any]:
     return []
 
 
+def _extract_date_from_map_url(url: str) -> str:
+    """Extract YYYY-MM-DD date string from an OSS map URL path (e.g. .../20260902/...)."""
+    if not url:
+        return ""
+    for segment in str(url).split("/"):
+        if len(segment) == 8 and segment.isdigit():
+            year, month, day = segment[:4], segment[4:6], segment[6:8]
+            if "2018" <= year <= "2099" and "01" <= month <= "12" and "01" <= day <= "31":
+                return f"{year}-{month}-{day}"
+    return ""
+
+
 def _parse_recorded_maps(
     raw_maps: Any, current_clean_id: str = "", current_map_id: str = ""
 ) -> list[dict[str, Any]]:
@@ -1738,6 +1750,116 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             dev.dnd_start = start
             dev.dnd_end = end
             self.async_set_updated_data(self.data)
+
+    async def async_get_map_preview(self, sn: str, map_id: int | str) -> dict[str, Any]:
+        """Return a cached PNG preview data URI and metadata for an active or saved floor map."""
+        dev = self.data.get(sn) if self.data else None
+        if not dev:
+            return {
+                "map_id": str(map_id),
+                "status": "unavailable",
+                "image": None,
+                "rooms": [],
+                "room_count": 0,
+                "date": "",
+                "bookmark": False,
+                "is_current": False,
+            }
+
+        target = str(map_id or "").strip()
+        active_ids = {
+            str(v).strip()
+            for v in (dev.current_map_id, dev.clean_id)
+            if v not in (None, "", "0")
+        }
+
+        matched_entry: dict[str, Any] | None = None
+        for m in dev.saved_maps or []:
+            if not isinstance(m, dict):
+                continue
+            candidates = {
+                str(v).strip()
+                for v in (
+                    m.get("map_id"),
+                    m.get("clean_id"),
+                    m.get("CleanID"),
+                    m.get("map_name"),
+                    m.get("name"),
+                )
+                if v not in (None, "")
+            }
+            if target and target in candidates:
+                matched_entry = m
+                break
+
+        is_current = bool(
+            (matched_entry is not None and matched_entry.get("is_cur") == 1)
+            or (target and target in active_ids)
+        )
+        url = str((matched_entry or {}).get("url") or "").strip()
+        bookmark = bool((matched_entry or {}).get("bookmark", False))
+        date_str = _extract_date_from_map_url(url)
+
+        if is_current:
+            png_bytes = self._map_cache.get(sn)
+            if not png_bytes:
+                render_cache = getattr(self.api, "_cached_render_by_sn", {}).get(sn) or {}
+                png_bytes = render_cache.get("bytes")
+            if not png_bytes:
+                try:
+                    png_bytes = await self.api.get_live_map(sn, dev.product_key)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Active map preview render failed for %s: %s", sn, err)
+                    png_bytes = None
+            room_names = [r.name for r in (dev.rooms or []) if r.name]
+            if png_bytes:
+                data_uri = f"data:image/png;base64,{base64.b64encode(png_bytes).decode('ascii')}"
+                return {
+                    "map_id": target,
+                    "status": "ok",
+                    "image": data_uri,
+                    "rooms": room_names,
+                    "room_count": len(room_names),
+                    "date": date_str,
+                    "bookmark": bookmark,
+                    "is_current": True,
+                }
+            return {
+                "map_id": target,
+                "status": "unavailable",
+                "image": None,
+                "rooms": room_names,
+                "room_count": len(room_names),
+                "date": date_str,
+                "bookmark": bookmark,
+                "is_current": True,
+            }
+
+        if not url:
+            return {
+                "map_id": target,
+                "status": "unavailable",
+                "image": None,
+                "rooms": [],
+                "room_count": 0,
+                "date": "",
+                "bookmark": bookmark,
+                "is_current": False,
+            }
+
+        preview = await self.api.get_recorded_map_preview(
+            sn, dev.product_key, url, scale=3
+        )
+        return {
+            "map_id": target,
+            "status": preview.get("status", "unavailable"),
+            "image": preview.get("image"),
+            "rooms": preview.get("rooms") or [],
+            "room_count": int(preview.get("room_count") or 0),
+            "date": date_str,
+            "bookmark": bookmark,
+            "is_current": False,
+        }
 
     async def async_switch_floor_map(self, sn: str, map_id: int | str) -> None:
         """Switch active floor map, invalidate stale caches, and sync the new map."""

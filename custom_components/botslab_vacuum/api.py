@@ -482,6 +482,18 @@ class BotslabVacuumApi(BotslabModernClient):
             return {}
         return await super().get_multi_maps(sn, product_key)
 
+    async def get_recorded_map_preview(
+        self,
+        sn: str,
+        product_key: str,
+        map_url: str,
+        scale: int = 3,
+    ) -> dict[str, Any]:
+        """Download and render a cached PNG preview for a saved floor map."""
+        if self.is_legacy_360:
+            return {"status": "unavailable", "image": None, "rooms": [], "room_count": 0}
+        return await super().get_recorded_map_preview(sn, product_key, map_url, scale=scale)
+
     async def switch_floor_map(
         self,
         sn: str,

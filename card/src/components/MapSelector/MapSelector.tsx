@@ -1,5 +1,16 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { ChevronDown, Check, Map, RefreshCw, Loader2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  Clock,
+  Loader2,
+  Map as MapIcon,
+  Maximize2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { Modal } from '@/components/common';
 import { useTranslation, getEntityState, readSelectEntity } from '@/hooks';
 import { useEntity, useHass, useDeviceEntities } from '@/contexts';
 import { CARD_COMPANION_ENTITIES } from '@/constants';
@@ -11,9 +22,33 @@ interface MapInfo {
   custom_name?: string | null;
 }
 
+type PreviewStatus = 'loading' | 'ok' | 'expired' | 'unavailable';
+
+interface MapPreviewData {
+  status: PreviewStatus;
+  image: string | null;
+  rooms: string[];
+  room_count: number;
+  date: string;
+  bookmark: boolean;
+  is_current: boolean;
+}
+
+interface WsMapPreviewResponse {
+  map_id?: string;
+  status?: PreviewStatus;
+  image?: string | null;
+  rooms?: string[];
+  room_count?: number;
+  date?: string;
+  bookmark?: boolean;
+  is_current?: boolean;
+}
+
 interface MapSelectorProps {
   onToast?: (message: string) => void;
   isSwitchingFloor?: boolean;
+  mapEntityId?: string;
 }
 
 /**
@@ -41,14 +76,53 @@ function sameMapId(left: unknown, right: unknown): boolean {
   return a.length > 0 && a === b;
 }
 
-export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorProps) {
+function extractLiveRoomNames(rawRooms: unknown): string[] {
+  if (!rawRooms) return [];
+  if (Array.isArray(rawRooms)) {
+    return rawRooms
+      .map((room) => (room && typeof room === 'object' ? String((room as { name?: unknown }).name ?? '').trim() : ''))
+      .filter((name) => name.length > 0);
+  }
+  if (typeof rawRooms === 'object') {
+    const names: string[] = [];
+    for (const val of Object.values(rawRooms as Record<string, unknown>)) {
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (item && typeof item === 'object') {
+            const name = String((item as { name?: unknown }).name ?? '').trim();
+            if (name) names.push(name);
+          }
+        }
+      } else if (val && typeof val === 'object') {
+        const name = String((val as { name?: unknown }).name ?? '').trim();
+        if (name) names.push(name);
+      }
+    }
+    return names;
+  }
+  return [];
+}
+
+function isUnknownWsCommandError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code ?? '').toLowerCase();
+  const msg = String((err as { message?: unknown }).message ?? '').toLowerCase();
+  return code === 'unknown_command' || msg.includes('unknown command');
+}
+
+export function MapSelector({ onToast, isSwitchingFloor = false, mapEntityId }: MapSelectorProps) {
   const { t } = useTranslation();
   const entity = useEntity();
   const hass = useHass();
   const [isOpen, setIsOpen] = useState(false);
   const [isPendingSwitch, setIsPendingSwitch] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [previews, setPreviews] = useState<Record<string, MapPreviewData>>({});
+  const [wsSupported, setWsSupported] = useState(true);
+  const [inspectedMapId, setInspectedMapId] = useState<string | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [syncNonce, setSyncNonce] = useState(0);
+  const requestedKeysRef = useRef<Set<string>>(new Set());
 
   const { get } = useDeviceEntities();
   const attributes = entity.attributes;
@@ -81,6 +155,23 @@ export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorPr
 
   const selectState = getEntityState(hass, selectEntityId);
   const selectEntity = useMemo(() => readSelectEntity(selectState.entity), [selectState.entity]);
+
+  // Live camera entity for 0ms instant preview of the currently active floor
+  const liveCameraEntity = mapEntityId ? hass.states[mapEntityId] : undefined;
+  const liveCameraPicture = useMemo(() => {
+    const raw = liveCameraEntity?.attributes?.entity_picture;
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    if (raw.startsWith('data:') || raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw;
+    }
+    return hass.hassUrl ? hass.hassUrl(raw) : raw;
+  }, [hass, liveCameraEntity?.attributes?.entity_picture]);
+
+  const liveRoomNames = useMemo(() => {
+    const fromCam = extractLiveRoomNames(liveCameraEntity?.attributes?.rooms);
+    if (fromCam.length > 0) return fromCam;
+    return extractLiveRoomNames(attributes.available_rooms ?? attributes.rooms);
+  }, [attributes.available_rooms, attributes.rooms, liveCameraEntity?.attributes?.rooms]);
 
   // Build normalized floor map list from vacuum attributes, falling back to select entity options
   const maps = useMemo<MapInfo[]>(() => {
@@ -128,10 +219,138 @@ export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorPr
     (typeof attributes.selected_map === 'string' && attributes.selected_map) ||
     t('map_selector.unknown');
 
+  const handleClose = useCallback(() => {
+    setIsOpen(false);
+    setInspectedMapId(null);
+  }, []);
+
+  const canCallWs = wsSupported && typeof hass.callWS === 'function';
+
+  // Load non-active map previews progressively via HA WebSocket API when the sheet opens
+  useEffect(() => {
+    if (!isOpen || !hasMultipleMaps || !canCallWs) return;
+    let cancelled = false;
+
+    for (const map of maps) {
+      const key = String(map.id);
+      const isActive = selectedMap ? sameMapId(map.id, selectedMap.id) : sameMapId(map.id, selectedMapId);
+
+      // Active floor already renders immediately from live camera entity_picture
+      if (isActive && liveCameraPicture) {
+        continue;
+      }
+
+      if (requestedKeysRef.current.has(key)) {
+        continue;
+      }
+      requestedKeysRef.current.add(key);
+
+      void hass
+        .callWS<WsMapPreviewResponse>({
+          type: 'botslab_vacuum/map_preview',
+          entity_id: entity.entity_id,
+          map_id: key,
+        })
+        .then((res) => {
+          if (cancelled) {
+            requestedKeysRef.current.delete(key);
+            return;
+          }
+          const status: PreviewStatus =
+            res?.status === 'ok' || res?.status === 'expired' || res?.status === 'unavailable'
+              ? res.status
+              : res?.image
+                ? 'ok'
+                : 'unavailable';
+          const rooms = Array.isArray(res?.rooms) ? res.rooms.filter((r): r is string => typeof r === 'string') : [];
+          setPreviews((prev) => ({
+            ...prev,
+            [key]: {
+              status,
+              image: typeof res?.image === 'string' && res.image ? res.image : null,
+              rooms,
+              room_count: typeof res?.room_count === 'number' ? res.room_count : rooms.length,
+              date: typeof res?.date === 'string' ? res.date : '',
+              bookmark: Boolean(res?.bookmark),
+              is_current: Boolean(res?.is_current),
+            },
+          }));
+        })
+        .catch((err) => {
+          if (cancelled) {
+            requestedKeysRef.current.delete(key);
+            return;
+          }
+          if (isUnknownWsCommandError(err)) {
+            setWsSupported(false);
+          }
+          setPreviews((prev) => ({
+            ...prev,
+            [key]: {
+              status: 'unavailable',
+              image: null,
+              rooms: [],
+              room_count: 0,
+              date: '',
+              bookmark: false,
+              is_current: isActive,
+            },
+          }));
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canCallWs, entity.entity_id, hasMultipleMaps, hass, isOpen, liveCameraPicture, maps, selectedMap, selectedMapId, syncNonce]);
+
+  const getMapPreview = useCallback(
+    (map: MapInfo, isSelected: boolean): MapPreviewData | undefined => {
+      const key = String(map.id);
+      const cached = previews[key];
+      if (isSelected && liveCameraPicture) {
+        return {
+          status: 'ok',
+          image: liveCameraPicture,
+          rooms: liveRoomNames,
+          room_count: liveRoomNames.length,
+          date: cached?.date ?? '',
+          bookmark: cached?.bookmark ?? false,
+          is_current: true,
+        };
+      }
+      if (cached) return cached;
+      if (!canCallWs) {
+        return {
+          status: 'unavailable',
+          image: null,
+          rooms: [],
+          room_count: 0,
+          date: '',
+          bookmark: false,
+          is_current: isSelected,
+        };
+      }
+      if (isOpen) {
+        return {
+          status: 'loading',
+          image: null,
+          rooms: [],
+          room_count: 0,
+          date: '',
+          bookmark: false,
+          is_current: isSelected,
+        };
+      }
+      return undefined;
+    },
+    [canCallWs, isOpen, liveCameraPicture, liveRoomNames, previews]
+  );
+
   // Handle floor map selection via select entity (primary) or botslab_vacuum.switch_floor_map (fallback)
   const handleMapSelect = useCallback(
     async (map: MapInfo) => {
-      setIsOpen(false);
+      handleClose();
       if (selectedMap && sameMapId(selectedMap.id, map.id)) {
         return;
       }
@@ -159,13 +378,17 @@ export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorPr
         setIsPendingSwitch(false);
       }
     },
-    [entity.entity_id, hass, onToast, selectEntity.options, selectEntityId, selectedMap, t]
+    [entity.entity_id, handleClose, hass, onToast, selectEntity.options, selectEntityId, selectedMap, t]
   );
 
-  // Trigger map sync from vacuum / cloud
+  // Trigger map sync from vacuum / cloud and clear cached previews so fresh ones load
   const handleSyncMap = useCallback(async () => {
     if (isSyncing) return;
     setIsSyncing(true);
+    setPreviews({});
+    setBrokenImages({});
+    requestedKeysRef.current.clear();
+    setSyncNonce((n) => n + 1);
     onToast?.(t('toast.syncing_map'));
 
     try {
@@ -182,37 +405,86 @@ export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorPr
     }
   }, [entity.entity_id, hass, isSyncing, onToast, syncButtonEntityId, t]);
 
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      const path = event.composedPath();
-      if (containerRef.current && !path.includes(containerRef.current)) {
-        setIsOpen(false);
+  const inspectedMap = useMemo(
+    () => (inspectedMapId ? maps.find((m) => String(m.id) === inspectedMapId) ?? null : null),
+    [inspectedMapId, maps]
+  );
+
+  const buildMetaParts = useCallback(
+    (isSelected: boolean, preview?: MapPreviewData): string[] => {
+      const parts: string[] = [];
+      if (isSelected) {
+        parts.push(t('map_selector.active'));
+      } else if (preview?.bookmark) {
+        parts.push(t('map_selector.saved'));
       }
-    }
-
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }
-  }, [isOpen]);
-
-  // Close dropdown on Escape key
-  useEffect(() => {
-    function handleEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        setIsOpen(false);
+      if (preview?.date) {
+        parts.push(preview.date);
       }
+      if (preview?.status === 'ok' && preview.room_count > 0) {
+        parts.push(t('map_selector.rooms_count', { count: preview.room_count }));
+      } else if (preview?.status === 'loading') {
+        parts.push(t('map_selector.preview_loading'));
+      } else if (preview?.status === 'expired') {
+        parts.push(t('map_selector.preview_expired'));
+      }
+      return parts;
+    },
+    [t]
+  );
+
+  const renderThumbnail = (mapKey: string, displayName: string, preview?: MapPreviewData, large = false) => {
+    const imgSrc = preview?.status === 'ok' && preview.image && !brokenImages[mapKey] ? preview.image : null;
+
+    if (imgSrc) {
+      return (
+        <img
+          src={imgSrc}
+          alt={displayName}
+          className={large ? 'map-selector-modal__stage-img' : 'map-selector-modal__thumb-img'}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          onError={() => setBrokenImages((prev) => ({ ...prev, [mapKey]: true }))}
+        />
+      );
     }
 
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-      return () => document.removeEventListener('keydown', handleEscape);
+    if (preview?.status === 'loading') {
+      return (
+        <div
+          className={`map-selector-modal__thumb-fallback ${large ? 'map-selector-modal__thumb-fallback--large' : ''}`}
+          aria-hidden="true"
+        >
+          <Loader2 size={large ? 22 : 16} className="map-selector__spinner" />
+        </div>
+      );
     }
-  }, [isOpen]);
+
+    if (preview?.status === 'expired') {
+      return (
+        <div
+          className={`map-selector-modal__thumb-fallback map-selector-modal__thumb-fallback--expired ${large ? 'map-selector-modal__thumb-fallback--large' : ''}`}
+          aria-hidden="true"
+        >
+          <Clock size={large ? 24 : 16} />
+          {large && <span>{t('map_selector.preview_expired')}</span>}
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={`map-selector-modal__thumb-fallback ${large ? 'map-selector-modal__thumb-fallback--large' : ''}`}
+        aria-hidden="true"
+      >
+        <MapIcon size={large ? 24 : 16} />
+        {large && <span>{t('map_selector.preview_unavailable')}</span>}
+      </div>
+    );
+  };
 
   return (
-    <div className="map-selector" ref={containerRef}>
+    <div className="map-selector">
       <div className="map-selector__bar">
         <div className="map-selector__picker">
           <button
@@ -221,10 +493,10 @@ export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorPr
             type="button"
             disabled={isDisabled || !hasMultipleMaps}
             aria-expanded={hasMultipleMaps ? isOpen : undefined}
-            aria-haspopup={hasMultipleMaps ? 'listbox' : undefined}
+            aria-haspopup={hasMultipleMaps ? 'dialog' : undefined}
           >
             <span className="map-selector__icon">
-              {isSwitching ? <Loader2 size={15} className="map-selector__spinner" /> : <Map size={15} />}
+              {isSwitching ? <Loader2 size={15} className="map-selector__spinner" /> : <MapIcon size={15} />}
             </span>
             <span className="map-selector__label">
               {isPendingSwitch ? t('map_selector.switching') : selectedMapName}
@@ -236,29 +508,6 @@ export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorPr
               />
             )}
           </button>
-
-          {isOpen && hasMultipleMaps && (
-            <div className="map-selector__dropdown" role="listbox">
-              {maps.map((map) => {
-                const isSelected = selectedMap ? sameMapId(map.id, selectedMap.id) : sameMapId(map.id, selectedMapId);
-                const displayName = map.custom_name || map.name;
-
-                return (
-                  <button
-                    key={String(map.id)}
-                    className={`map-selector__option ${isSelected ? 'map-selector__option--selected' : ''}`}
-                    onClick={() => void handleMapSelect(map)}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                  >
-                    <span className="map-selector__option-name">{displayName}</span>
-                    {isSelected && <Check size={15} className="map-selector__option-check" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
 
         <button
@@ -272,6 +521,155 @@ export function MapSelector({ onToast, isSwitchingFloor = false }: MapSelectorPr
           <RefreshCw size={15} className={isSyncing ? 'map-selector__spinner' : undefined} />
         </button>
       </div>
+
+      {hasMultipleMaps && (
+        <Modal opened={isOpen} onClose={handleClose} className="map-selector-modal">
+          {inspectedMap ? (
+            (() => {
+              const key = String(inspectedMap.id);
+              const displayName = inspectedMap.custom_name || inspectedMap.name;
+              const isSelected = selectedMap
+                ? sameMapId(inspectedMap.id, selectedMap.id)
+                : sameMapId(inspectedMap.id, selectedMapId);
+              const preview = getMapPreview(inspectedMap, isSelected);
+              const metaParts = buildMetaParts(isSelected, preview);
+
+              return (
+                <div className="map-selector-modal__body">
+                  <div className="map-selector-modal__header">
+                    <button
+                      type="button"
+                      className="map-selector-modal__icon-btn"
+                      onClick={() => setInspectedMapId(null)}
+                      aria-label={t('map_selector.back')}
+                    >
+                      <ArrowLeft size={18} />
+                    </button>
+                    <div className="map-selector-modal__title-wrap">
+                      <h3 className="map-selector-modal__title">{displayName}</h3>
+                      {metaParts.length > 0 && (
+                        <p className="map-selector-modal__subtitle">{metaParts.join(' · ')}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="map-selector-modal__icon-btn"
+                      onClick={handleClose}
+                      aria-label={t('map_selector.close')}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  <div className="map-selector-modal__inspect">
+                    <div className="map-selector-modal__stage">
+                      {renderThumbnail(key, displayName, preview, true)}
+                    </div>
+
+                    <div className="map-selector-modal__rooms-line">
+                      {preview?.rooms && preview.rooms.length > 0
+                        ? preview.rooms.join(' · ')
+                        : preview?.status === 'expired'
+                          ? t('map_selector.preview_expired')
+                          : t('map_selector.no_rooms_named')}
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`map-selector-modal__primary-cta ${isSelected ? 'map-selector-modal__primary-cta--active' : ''}`}
+                      disabled={isSelected || isPendingSwitch}
+                      onClick={() => void handleMapSelect(inspectedMap)}
+                    >
+                      {isSelected ? (
+                        <>
+                          <Check size={16} />
+                          <span>{t('map_selector.currently_active')}</span>
+                        </>
+                      ) : (
+                        <span>{t('map_selector.switch_to_map')}</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="map-selector-modal__body">
+              <div className="map-selector-modal__header">
+                <div className="map-selector-modal__title-wrap">
+                  <h3 className="map-selector-modal__title">{t('map_selector.title')}</h3>
+                  <p className="map-selector-modal__subtitle">
+                    {t('map_selector.floors_count', { count: maps.length })}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="map-selector-modal__icon-btn"
+                  onClick={handleClose}
+                  aria-label={t('map_selector.close')}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="map-selector-modal__list" role="listbox" aria-label={t('map_selector.title')}>
+                {maps.map((map) => {
+                  const key = String(map.id);
+                  const isSelected = selectedMap
+                    ? sameMapId(map.id, selectedMap.id)
+                    : sameMapId(map.id, selectedMapId);
+                  const displayName = map.custom_name || map.name;
+                  const preview = getMapPreview(map, isSelected);
+                  const metaParts = buildMetaParts(isSelected, preview);
+                  const isExpired = preview?.status === 'expired';
+
+                  return (
+                    <div
+                      key={key}
+                      className={`map-selector-modal__item ${isSelected ? 'map-selector-modal__item--selected' : ''} ${isExpired ? 'map-selector-modal__item--expired' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="map-selector-modal__thumb-btn"
+                        onClick={() => setInspectedMapId(key)}
+                        aria-label={`${t('map_selector.inspect_map')}: ${displayName}`}
+                      >
+                        {renderThumbnail(key, displayName, preview, false)}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="map-selector-modal__select-btn"
+                        onClick={() => void handleMapSelect(map)}
+                        role="option"
+                        aria-selected={isSelected}
+                      >
+                        <span className="map-selector-modal__item-name">{displayName}</span>
+                        {metaParts.length > 0 && (
+                          <span className="map-selector-modal__item-meta">{metaParts.join(' · ')}</span>
+                        )}
+                      </button>
+
+                      <div className="map-selector-modal__item-actions">
+                        {isSelected && <Check size={16} className="map-selector-modal__item-check" />}
+                        <button
+                          type="button"
+                          className="map-selector-modal__inspect-btn"
+                          onClick={() => setInspectedMapId(key)}
+                          aria-label={`${t('map_selector.inspect_map')}: ${displayName}`}
+                          title={t('map_selector.inspect_map')}
+                        >
+                          <Maximize2 size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }

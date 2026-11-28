@@ -19,10 +19,23 @@ export const en = {
 
   // Map Selector
   map_selector: {
+    title: 'Floor Maps',
     unknown: 'Unknown Map',
     sync_map: 'Sync map',
     switching: 'Switching…',
     floors_count: '{{count}} floors',
+    active: 'Active',
+    saved: 'Saved',
+    rooms_count: '{{count}} rooms',
+    preview_loading: 'Loading preview…',
+    preview_expired: 'Cloud preview expired',
+    preview_unavailable: 'Preview unavailable',
+    inspect_map: 'Inspect map preview',
+    switch_to_map: 'Switch to this map',
+    currently_active: 'Currently active',
+    back: 'Back',
+    close: 'Close',
+    no_rooms_named: 'No named rooms',
   },
 
   // Vacuum Map

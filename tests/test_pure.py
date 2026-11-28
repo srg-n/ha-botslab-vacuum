@@ -3724,6 +3724,166 @@ async def test_s3_signs_ttl_bounding_and_eviction():
     assert bad_url not in client._cached_s3_signs_by_sn["SN1"]
 
 
+# --------------------------------------------------- floor map previews
+def test_unwrap_map_document_and_date_extraction():
+    """Verify real S8 wrapped map JSONs unwrap cleanly and OSS dates parse reliably."""
+    from custom_components.botslab_vacuum.api_botslab import _unwrap_map_document
+    from custom_components.botslab_vacuum.coordinator import _extract_date_from_map_url
+
+    direct = {"width": 100, "height": 100, "map": "AAAA"}
+    assert _unwrap_map_document(direct) == direct
+
+    wrapped_dict = {"infoType": 20002, "data": direct}
+    assert _unwrap_map_document(wrapped_dict) == direct
+
+    wrapped_str = {"infoType": 20002, "data": json.dumps(direct)}
+    assert _unwrap_map_document(wrapped_str) == direct
+
+    assert _unwrap_map_document({"infoType": 20002, "data": "not-json"}) is None
+    assert _unwrap_map_document({"width": 100}) is None
+    assert _unwrap_map_document(None) is None
+
+    assert (
+        _extract_date_from_map_url("https://oss.example.com/map/20260902/SN123_10.json")
+        == "2026-09-02"
+    )
+    assert _extract_date_from_map_url("https://oss.example.com/map/nodate.json") == ""
+    assert _extract_date_from_map_url("") == ""
+
+
+@pytest.mark.asyncio
+async def test_recorded_map_preview_render_cache_expired_and_legacy():
+    """Verify recorded map previews handle wrapped 200 OK, TTL cache, 404 expiry, and Legacy 360."""
+    import base64
+    from unittest.mock import AsyncMock, MagicMock
+    from custom_components.botslab_vacuum.api import BotslabVacuumApi
+    from custom_components.botslab_vacuum.api_botslab import BotslabModernClient
+
+    def _make_resp(status: int, payload=None):
+        resp = MagicMock()
+        resp.status = status
+        resp.json = AsyncMock(return_value=payload)
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        return ctx
+
+    # 1. Wrapped Botslab S8 JSON -> HTTP 200 renders PNG and caches second call
+    b64_map = base64.b64encode(b"fake_lz4_bytes").decode("ascii")
+    wrapped_payload = {
+        "infoType": 20002,
+        "data": {
+            "width": 20,
+            "height": 20,
+            "resolution": 0.05,
+            "x_min": -0.5,
+            "y_min": -0.5,
+            "map": b64_map,
+            "smartArea": {
+                "value": [
+                    {"id": 1, "name": "Salon", "vertexs": [[0, 0], [100, 0], [100, 100], [0, 100]]},
+                ]
+            },
+        },
+    }
+    mock_session = MagicMock()
+    mock_session.get = MagicMock(return_value=_make_resp(200, wrapped_payload))
+
+    client = BotslabModernClient(mock_session, "eu2", "m2", "q", "t")
+    client._cached_s3_signs_by_sn["SN1"] = {
+        "oss://map/20260902/10.json": "https://signed.example.com/10.json",
+        "oss://map/20250101/1.json": "https://signed.example.com/1.json",
+    }
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            "custom_components.botslab_vacuum.api_botslab._get_lz4_decompressor",
+            lambda: lambda comp, size: b"\x7f" * size,
+        )
+        res1 = await client.get_recorded_map_preview("SN1", "PK1", "oss://map/20260902/10.json")
+        assert res1["status"] == "ok"
+        assert res1["image"].startswith("data:image/png;base64,")
+        assert res1["rooms"] == ["Salon"]
+        assert res1["room_count"] == 1
+        assert mock_session.get.call_count == 1
+
+        # Second call hits in-memory TTL cache without re-fetching OSS
+        res2 = await client.get_recorded_map_preview("SN1", "PK1", "oss://map/20260902/10.json")
+        assert res2 == res1
+        assert mock_session.get.call_count == 1
+
+    # 2. HTTP 404 returns expired and caches negative result
+    mock_session.get = MagicMock(return_value=_make_resp(404))
+    exp1 = await client.get_recorded_map_preview("SN1", "PK1", "oss://map/20250101/1.json")
+    assert exp1["status"] == "expired"
+    assert exp1["image"] is None
+    assert mock_session.get.call_count == 1
+    exp2 = await client.get_recorded_map_preview("SN1", "PK1", "oss://map/20250101/1.json")
+    assert exp2["status"] == "expired"
+    assert mock_session.get.call_count == 1
+
+    # 3. Legacy 360 gracefully returns unavailable without cloud call
+    legacy_api = BotslabVacuumApi(MagicMock(), region="cn", m2="m2", q="q", t="t")
+    legacy_api.is_legacy_360 = True
+    leg_res = await legacy_api.get_recorded_map_preview("SN_LEG", "PK_LEG", "oss://map/x.json")
+    assert leg_res["status"] == "unavailable"
+    assert leg_res["image"] is None
+
+
+@pytest.mark.asyncio
+async def test_coordinator_async_get_map_preview_active_and_saved():
+    """Verify coordinator reuses cached PNG for active map and delegates saved maps to API."""
+    from unittest.mock import AsyncMock, MagicMock
+    from custom_components.botslab_vacuum.coordinator import BotslabVacuumCoordinator
+    from custom_components.botslab_vacuum.models import BotslabRoom, BotslabVacuumDevice
+
+    coord = MagicMock(spec=BotslabVacuumCoordinator)
+    coord.api = MagicMock()
+    coord.api.get_recorded_map_preview = AsyncMock(
+        return_value={
+            "status": "ok",
+            "image": "data:image/png;base64,SAVED",
+            "rooms": ["Mutfak", "Hol"],
+            "room_count": 2,
+        }
+    )
+    coord._map_cache = {"SN1": b"\x89PNG\r\n\x1a\nLIVE"}
+    dev = BotslabVacuumDevice(
+        device_name="SN1",
+        product_key="PK1",
+        device_title="Botslab S8",
+        current_map_id="10",
+        rooms=[BotslabRoom(room_id="1", name="Salon")],
+        saved_maps=[
+            {"map_id": "10", "map_name": "Alt Kat", "is_cur": 1, "bookmark": True, "url": "https://oss/20260902/10.json"},
+            {"map_id": "9", "map_name": "Üst Kat", "is_cur": 0, "bookmark": True, "url": "https://oss/20260815/9.json"},
+        ],
+    )
+    coord.data = {"SN1": dev}
+
+    # Active floor uses live cache (zero extra cloud call)
+    active_res = await BotslabVacuumCoordinator.async_get_map_preview(coord, "SN1", "10")
+    assert active_res["status"] == "ok"
+    assert active_res["is_current"] is True
+    assert active_res["bookmark"] is True
+    assert active_res["date"] == "2026-09-02"
+    assert active_res["rooms"] == ["Salon"]
+    assert active_res["image"].startswith("data:image/png;base64,")
+    coord.api.get_recorded_map_preview.assert_not_called()
+
+    # Non-active saved floor delegates to API with URL & returns metadata
+    saved_res = await BotslabVacuumCoordinator.async_get_map_preview(coord, "SN1", "9")
+    assert saved_res["status"] == "ok"
+    assert saved_res["is_current"] is False
+    assert saved_res["bookmark"] is True
+    assert saved_res["date"] == "2026-08-15"
+    assert saved_res["rooms"] == ["Mutfak", "Hol"]
+    assert saved_res["room_count"] == 2
+    coord.api.get_recorded_map_preview.assert_called_once_with(
+        "SN1", "PK1", "https://oss/20260815/9.json", scale=3
+    )
+
+
 
 
 

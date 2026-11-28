@@ -325,7 +325,7 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
           <div className="dreame-vacuum-card__header">
             <Header deviceName={deviceName} onSettingsClick={handleSettingsOpen} />
 
-            <MapSelector onToast={showToast} isSwitchingFloor={!mapFloor.floorReady} />
+            <MapSelector onToast={showToast} isSwitchingFloor={!mapFloor.floorReady} mapEntityId={mapEntityId} />
 
             {deviceEntities.status === 'error' && (
               <p className="dreame-vacuum-card__diagnostic">{t('errors.entity_discovery_failed')}</p>

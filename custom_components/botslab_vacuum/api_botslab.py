@@ -342,6 +342,35 @@ def _get_lz4_decompressor() -> Any:
     return decompress_lz4_block
 
 
+def _unwrap_map_document(raw: Any, depth: int = 0) -> dict[str, Any] | None:
+    """Unwrap direct or nested recorded map JSON payloads (e.g. {'data': ..., 'infoType': ...})."""
+    if depth > 4 or raw is None:
+        return None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return None
+        try:
+            raw = json.loads(stripped)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("width") and raw.get("height") and (raw.get("map") or raw.get("mapData")):
+        if not raw.get("map") and raw.get("mapData"):
+            doc = dict(raw)
+            doc["map"] = doc["mapData"]
+            return doc
+        return raw
+    for key in ("data", "mapData", "mapInfo", "map_data", "payload", "content", "value"):
+        nested = raw.get(key)
+        if nested is not None and nested is not raw:
+            found = _unwrap_map_document(nested, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
 def _sync_decompress_and_render_map(
     map_b64: str,
     width: int,
@@ -1064,6 +1093,17 @@ class BotslabModernClient(BotslabBaseApiClient):
         """Return cached map geometry for a device, if already fetched."""
         return self._cached_map_info.get(sn)
 
+    def clear_map_preview_cache(self, sn: str | None = None) -> None:
+        """Invalidate cached recorded map preview thumbnails."""
+        cache = getattr(self, "_map_preview_cache", None)
+        if not isinstance(cache, dict):
+            return
+        if sn:
+            for key in [k for k in cache if k[0] == sn]:
+                cache.pop(key, None)
+        else:
+            cache.clear()
+
     def clear_map_cache(self, sn: str | None = None) -> None:
         """Invalidate map caches so the next poll fetches a fresh map."""
         self._cached_upload_id = ""
@@ -1080,6 +1120,7 @@ class BotslabModernClient(BotslabBaseApiClient):
             self._cached_s3_signs_by_sn.clear()
             self._cached_map_info.clear()
             self._cached_rooms.clear()
+        self.clear_map_preview_cache(sn)
 
     async def get_live_map(
         self,
@@ -1245,6 +1286,149 @@ class BotslabModernClient(BotslabBaseApiClient):
             return cached
         await self.get_live_map(sn, product_key)
         return self._cached_map_info.get(sn)
+
+    async def get_recorded_map_preview(
+        self,
+        sn: str,
+        product_key: str,
+        map_url: str,
+        scale: int = 3,
+    ) -> dict[str, Any]:
+        """Download and render a lightweight PNG preview for a recorded/saved floor map.
+
+        Uses in-memory TTL caching (15 min for valid previews, 10 min for expired 404 objects)
+        so opening the floor selector never spams Aliyun OSS.
+        """
+        clean_url = str(map_url or "").strip()
+        if not clean_url or self.is_legacy_360:
+            return {"status": "unavailable", "image": None, "rooms": [], "room_count": 0}
+
+        cache = getattr(self, "_map_preview_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._map_preview_cache = cache
+
+        cache_key = (sn, clean_url)
+        now = time.monotonic()
+        cached_entry = cache.get(cache_key)
+        if cached_entry is not None:
+            cached_ts, cached_payload = cached_entry
+            ttl = 900.0 if cached_payload.get("status") == "ok" else 600.0
+            if now - cached_ts < ttl:
+                return dict(cached_payload)
+
+        def _lookup_signed() -> str | None:
+            now_ts = time.time()
+            dev_signs = self._cached_s3_signs_by_sn.get(sn) or {}
+            cand = dev_signs.get(clean_url) or self.cached_s3_signs.get(clean_url)
+            if cand and _is_signed_url_expired(cand, now_ts):
+                self._evict_s3_sign(clean_url)
+                return None
+            return cand
+
+        signed = _lookup_signed()
+        if not signed:
+            try:
+                await self.get_property_extended(sn, product_key)
+                signed = _lookup_signed()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Failed refreshing s3_signs for preview %s: %s", sn, err)
+
+        if not signed:
+            return {"status": "unavailable", "image": None, "rooms": [], "room_count": 0}
+
+        raw_doc: Any = None
+        http_status: int | None = None
+        for attempt in range(2):
+            try:
+                async with self.session.get(
+                    signed, timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+                ) as resp:
+                    http_status = resp.status
+                    if resp.status in (200, 206):
+                        raw_doc = await resp.json(content_type=None)
+                        break
+                    if resp.status in (404, 410):
+                        result = {
+                            "status": "expired",
+                            "image": None,
+                            "rooms": [],
+                            "room_count": 0,
+                        }
+                        cache[cache_key] = (time.monotonic(), result)
+                        return dict(result)
+                    if resp.status in (401, 403):
+                        self._evict_s3_sign(clean_url)
+                        if attempt == 0:
+                            await self.get_property_extended(sn, product_key)
+                            signed = _lookup_signed()
+                            if not signed:
+                                break
+                            continue
+                    break
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Recorded map preview fetch failed for %s: %s", clean_url, err)
+                break
+
+        doc = _unwrap_map_document(raw_doc)
+        if not doc:
+            _LOGGER.debug(
+                "Recorded map preview unavailable for %s (status=%s)", clean_url, http_status
+            )
+            return {"status": "unavailable", "image": None, "rooms": [], "room_count": 0}
+
+        try:
+            map_info = self._build_map_info(doc)
+            width = int(doc["width"])
+            height = int(doc["height"])
+            res_val = map_info.resolution if map_info else 0.05
+            xmin_val = map_info.x_min if map_info else 0.0
+            ymin_val = map_info.y_min if map_info else 0.0
+            rooms_val = map_info.rooms if map_info else []
+            nogo_val = map_info.no_go_zones if map_info else []
+            dock_val = map_info.dock_position if map_info else None
+            carpets_val = map_info.carpets if map_info else []
+
+            render_args = (
+                doc["map"],
+                width,
+                height,
+                res_val,
+                xmin_val,
+                ymin_val,
+                rooms_val,
+                nogo_val,
+                [],
+                dock_val,
+                None,
+                None,
+                carpets_val,
+                max(2, min(int(scale), 4)),
+                False,
+            )
+            if getattr(self, "hass", None) is not None:
+                png_bytes, _ = await self.hass.async_add_executor_job(
+                    _sync_decompress_and_render_map, *render_args
+                )
+            else:
+                loop = asyncio.get_running_loop()
+                png_bytes, _ = await loop.run_in_executor(
+                    None, _sync_decompress_and_render_map, *render_args
+                )
+
+            room_names = [r.name for r in rooms_val if r.name]
+            data_uri = f"data:image/png;base64,{base64.b64encode(png_bytes).decode('ascii')}"
+            result = {
+                "status": "ok",
+                "image": data_uri,
+                "rooms": room_names,
+                "room_count": len(room_names),
+            }
+            cache[cache_key] = (time.monotonic(), result)
+            return dict(result)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Recorded map preview render failed for %s: %s", clean_url, err)
+            return {"status": "unavailable", "image": None, "rooms": [], "room_count": 0}
 
     async def invoke_sync(
         self, sn: str, product_key: str, action: str, params: dict[str, Any]

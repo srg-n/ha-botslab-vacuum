@@ -21,10 +21,23 @@ export const tr: Translation = {
 
   // Map Selector
   map_selector: {
+    title: 'Kat Haritaları',
     unknown: 'Bilinmeyen Harita',
     sync_map: 'Haritayı yenile',
     switching: 'Değiştiriliyor…',
     floors_count: '{{count}} kat',
+    active: 'Aktif',
+    saved: 'Kayıtlı',
+    rooms_count: '{{count}} oda',
+    preview_loading: 'Önizleme yükleniyor…',
+    preview_expired: 'Bulut kaydı süresi doldu',
+    preview_unavailable: 'Önizleme yok',
+    inspect_map: 'Haritayı büyüt',
+    switch_to_map: 'Bu Haritaya Geç',
+    currently_active: 'Şu an aktif',
+    back: 'Geri',
+    close: 'Kapat',
+    no_rooms_named: 'İsimli oda yok',
   },
 
   // Vacuum Map

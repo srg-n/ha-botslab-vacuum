@@ -64,7 +64,7 @@ except ModuleNotFoundError:
 
     import homeassistant.config_entries
     class ConfigEntry:
-        pass
+        __class_getitem__ = classmethod(lambda cls, key: cls)
     homeassistant.config_entries.ConfigEntry = ConfigEntry
 
     import homeassistant.exceptions
@@ -84,6 +84,12 @@ except ModuleNotFoundError:
         url = ""
         name = ""
     homeassistant.components.http.HomeAssistantView = HomeAssistantView
+
+    import homeassistant.components.websocket_api
+    homeassistant.components.websocket_api.websocket_command = lambda _schema: (lambda fn: fn)
+    homeassistant.components.websocket_api.async_response = lambda fn: fn
+    homeassistant.components.websocket_api.async_register_command = MagicMock()
+    homeassistant.components.websocket_api.ActiveConnection = MagicMock
 
     from dataclasses import dataclass
 
@@ -423,6 +429,9 @@ def patch_api(room_count: int = 2, login_error: Exception | None = None) -> None
         "get_dsl": AsyncMock(return_value={"services": [], "properties": []}),
         "get_station_info": AsyncMock(return_value={"code": 0, "data": {"result": {}}}),
         "get_multi_maps": AsyncMock(return_value={"code": 0, "data": {"map_list": []}}),
+        "get_recorded_map_preview": AsyncMock(
+            return_value={"status": "unavailable", "image": None, "rooms": [], "room_count": 0}
+        ),
         "start_dust_collection": AsyncMock(return_value={"code": 0}),
         "start_mop_wash": AsyncMock(return_value={"code": 0}),
         "stop_mop_wash": AsyncMock(return_value={"code": 0}),
