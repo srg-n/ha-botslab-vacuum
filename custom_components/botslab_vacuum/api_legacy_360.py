@@ -532,7 +532,8 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         area_setting["cleanTimes"] = repeat_times
 
         for room in area_setting.get("value", []):
-            if room.get("id") in int_room_ids:
+            rid = room.get("id")
+            if rid in int_room_ids:
                 room["cleanTimes"] = repeat_times
                 if fan_speed and fan_speed in FAN_SPEEDS_HA_TO_360:
                     room["windMode"] = FAN_SPEEDS_HA_TO_360[fan_speed]

@@ -22,23 +22,32 @@ import {
   MOP_WASHING_FREQUENCY_BY_ROOM_ICON_SVG,
   CUSTOMIZE_ICON_SVG,
   WATER_VOLUME_ICON_SVG,
+  WATER_VOLUME_LOW_ICON_SVG,
+  WATER_VOLUME_MEDIUM_ICON_SVG,
+  WATER_VOLUME_HIGH_ICON_SVG,
 } from '@/constants';
 import { formatSelectOptionLabel, selectOptionKey } from './converters';
 
 export function getCleaningModeIcon(mode: string): ReactElement | string {
   switch (selectOptionKey(mode)) {
     case 'sweeping':
+    case 'vacuum_only':
+    case 'vacuum':
       return VACUUM_ICON_SVG;
     case 'mopping':
+    case 'mop_only':
+    case 'mop':
       return MOP_ICON_SVG;
     case 'sweeping_and_mopping':
+    case 'vacuum_and_mop':
       return VACUUM_MOP_ICON_SVG;
     case 'mopping_after_sweeping':
+    case 'mop_after_vacuum':
       return MOP_AFTER_VACUUM_ICON_SVG;
     case 'customize':
       return CUSTOMIZE_ICON_SVG;
     default:
-      return '';
+      return VACUUM_MOP_ICON_SVG;
   }
 }
 
@@ -49,7 +58,7 @@ export function getCleanGeniusModeIcon(mode: string): ReactElement | string {
     case 'mop_after_vacuum':
       return MOP_AFTER_VACUUM_ICON_SVG;
     default:
-      return '';
+      return VACUUM_MOP_ICON_SVG;
   }
 }
 
@@ -57,15 +66,24 @@ export function getSuctionLevelIcon(level: string): ReactElement | string {
   switch (selectOptionKey(level)) {
     case 'quiet':
     case 'silent':
+    case 'gentle':
+    case 'low':
       return SUCTION_QUIET_ICON_SVG;
     case 'standard':
+    case 'normal':
+    case 'auto':
       return SUCTION_STANDARD_ICON_SVG;
+    case 'medium':
     case 'strong':
+    case 'powerful':
+    case 'high':
       return SUCTION_STRONG_ICON_SVG;
     case 'turbo':
+    case 'max':
+    case 'max_plus':
       return SUCTION_TURBO_ICON_SVG;
     default:
-      return '';
+      return SUCTION_STANDARD_ICON_SVG;
   }
 }
 
@@ -80,7 +98,7 @@ export function getCleaningRouteIcon(route: string): ReactElement | string {
     case 'deep':
       return CLEANING_ROUTE_DEEP_ICON_SVG;
     default:
-      return '';
+      return CLEANING_ROUTE_STANDARD_ICON_SVG;
   }
 }
 
@@ -93,12 +111,24 @@ export function getSelfCleanFrequencyIcon(frequency: string): ReactElement | str
     case 'by_room':
       return MOP_WASHING_FREQUENCY_BY_ROOM_ICON_SVG;
     default:
-      return '⚙️';
+      return MOP_WASHING_FREQUENCY_BY_AREA_ICON_SVG;
   }
 }
 
-export function getWaterVolumeIcon(_: string): ReactElement {
-  return WATER_VOLUME_ICON_SVG;
+export function getWaterVolumeIcon(level: string): ReactElement {
+  switch (selectOptionKey(level)) {
+    case 'low':
+    case 'slightly_dry':
+      return WATER_VOLUME_LOW_ICON_SVG;
+    case 'medium':
+    case 'moist':
+      return WATER_VOLUME_MEDIUM_ICON_SVG;
+    case 'high':
+    case 'wet':
+      return WATER_VOLUME_HIGH_ICON_SVG;
+    default:
+      return WATER_VOLUME_ICON_SVG;
+  }
 }
 
 type TranslateFunction = (key: string, params?: Record<string, string | number>) => string;
@@ -118,8 +148,8 @@ export function getWaterVolumeFriendlyName(level: string, t?: TranslateFunction)
   return formatSelectOptionLabel(level);
 }
 
-export function getMopPadHumidityIcon(_: string): ReactElement {
-  return WATER_VOLUME_ICON_SVG;
+export function getMopPadHumidityIcon(level: string): ReactElement {
+  return getWaterVolumeIcon(level);
 }
 
 export function getMopPadHumidityFriendlyName(level: string, t?: TranslateFunction): string {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readSelectEntity } from '@/hooks';
 import { findSelectOption, formatSelectOptionLabel, isCleangeniusOff } from '../converters';
 import { getSuctionLevelFriendlyName } from '../formatters';
-import { getMopPadHumidityFriendlyName } from '../icons';
+import { getCleaningModeIcon, getMopPadHumidityFriendlyName, getSuctionLevelIcon, getWaterVolumeIcon } from '../icons';
 
 describe('select entity options', () => {
   it('preserves arbitrary published values and excludes placeholders', () => {
@@ -54,5 +54,46 @@ describe('select option labels', () => {
   it('matches a suction label by the whole key', () => {
     expect(getSuctionLevelFriendlyName('standard_plus')).toBe('Standard Plus');
     expect(getSuctionLevelFriendlyName('standard')).toBe('Standard');
+    expect(getSuctionLevelFriendlyName('Medium')).toBe('Medium');
+    expect(getSuctionLevelFriendlyName('powerful')).toBe('Powerful');
+    expect(getSuctionLevelFriendlyName('Max')).toBe('Max');
+  });
+});
+
+describe('icon mappings', () => {
+  it.each(['Quiet', 'Standard', 'Medium', 'Powerful', 'Strong', 'Turbo', 'Max', 'custom_unknown'])(
+    'returns a non-empty icon element for suction level %j',
+    (level) => {
+      const icon = getSuctionLevelIcon(level);
+      expect(typeof icon).toBe('object');
+    }
+  );
+
+  it('maps distinct suction levels to distinct icons', () => {
+    const quiet = getSuctionLevelIcon('Quiet');
+    const standard = getSuctionLevelIcon('Standard');
+    const medium = getSuctionLevelIcon('Medium');
+    const max = getSuctionLevelIcon('Max');
+
+    expect(quiet).not.toBe(standard);
+    expect(standard).not.toBe(medium);
+    expect(medium).not.toBe(max);
+    expect(getSuctionLevelIcon('Powerful')).toBe(medium);
+  });
+
+  it.each(['vacuum_only', 'mop_only', 'vacuum_and_mop', 'sweeping', 'mopping', 'customize'])(
+    'returns an icon element for cleaning mode %j',
+    (mode) => {
+      expect(typeof getCleaningModeIcon(mode)).toBe('object');
+    }
+  );
+
+  it('returns distinct droplet icons for water levels', () => {
+    const low = getWaterVolumeIcon('low');
+    const medium = getWaterVolumeIcon('medium');
+    const high = getWaterVolumeIcon('high');
+
+    expect(low).not.toBe(medium);
+    expect(medium).not.toBe(high);
   });
 });

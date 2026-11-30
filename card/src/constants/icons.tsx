@@ -8,10 +8,6 @@ import {
   ArrowBigRightDash,
   BrushCleaning,
   Droplet,
-  SignalLow,
-  SignalMedium,
-  SignalHigh,
-  Signal,
   Zap,
   Route,
   WavesArrowDown,
@@ -32,6 +28,55 @@ import {
   OctagonX,
   SlidersHorizontal,
 } from 'lucide-react';
+
+function SuctionBarsIcon({ level }: { level: 1 | 2 | 3 | 4 }) {
+  const bars = [
+    { x: 5, y2: 15 },
+    { x: 9.67, y2: 12 },
+    { x: 14.33, y2: 9 },
+    { x: 19, y2: 5.5 },
+  ];
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      {bars.map((bar, idx) => (
+        <line key={bar.x} x1={bar.x} y1={19} x2={bar.x} y2={bar.y2} opacity={idx < level ? 1 : 0.22} />
+      ))}
+    </svg>
+  );
+}
+
+function WaterLevelDropsIcon({ level }: { level: 1 | 2 | 3 }) {
+  const drops = [
+    { cx: 4.6, cy: 14.5, scale: 0.3 },
+    { cx: 11.3, cy: 13.5, scale: 0.37 },
+    { cx: 18.8, cy: 12.4, scale: 0.44 },
+  ];
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      {drops.map((d, idx) => {
+        const active = idx < level;
+        return (
+          <g
+            key={d.cx}
+            transform={`translate(${d.cx}, ${d.cy}) scale(${d.scale}) translate(-12, -12)`}
+            opacity={active ? 1 : 0.22}
+          >
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
 
 // Header
 
@@ -86,14 +131,14 @@ export const MOP_AFTER_VACUUM_ICON_SVG = (
   </>
 );
 
-// Suction level icons
-export const SUCTION_QUIET_ICON_SVG = <SignalLow />;
+// Suction level icons (optically centered 4-bar power meter)
+export const SUCTION_QUIET_ICON_SVG = <SuctionBarsIcon level={1} />;
 
-export const SUCTION_STANDARD_ICON_SVG = <SignalMedium />;
+export const SUCTION_STANDARD_ICON_SVG = <SuctionBarsIcon level={2} />;
 
-export const SUCTION_STRONG_ICON_SVG = <SignalHigh />;
+export const SUCTION_STRONG_ICON_SVG = <SuctionBarsIcon level={3} />;
 
-export const SUCTION_TURBO_ICON_SVG = <Signal />;
+export const SUCTION_TURBO_ICON_SVG = <SuctionBarsIcon level={4} />;
 
 // Mop washing frequency icons
 
@@ -116,5 +161,8 @@ export const CLEANING_ROUTE_DEEP_ICON_SVG = <WavesArrowDown />;
 // Customize mode icon
 export const CUSTOMIZE_ICON_SVG = <SlidersHorizontal />;
 
-// Water volume icon (same for all levels - selection highlight indicates state)
+// Water volume icons
 export const WATER_VOLUME_ICON_SVG = <Droplet />;
+export const WATER_VOLUME_LOW_ICON_SVG = <WaterLevelDropsIcon level={1} />;
+export const WATER_VOLUME_MEDIUM_ICON_SVG = <WaterLevelDropsIcon level={2} />;
+export const WATER_VOLUME_HIGH_ICON_SVG = <WaterLevelDropsIcon level={3} />;

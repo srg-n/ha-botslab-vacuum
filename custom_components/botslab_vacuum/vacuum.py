@@ -152,9 +152,13 @@ class BotslabVacuumRobot(BotslabVacuumEntity, StateVacuumEntity):
             "started": dev.status in (STATUS_CLEANING, STATUS_PAUSED, STATUS_RETURNING),
             "segment_cleaning": (
                 dev.status in (STATUS_CLEANING, STATUS_PAUSED)
-                and str((dev.props or {}).get("WorkingStatus", "")).strip().lower()
-                in ("2", "cleaninareas", "room_cleaning", "segment_cleaning")
+                and (
+                    str((dev.props or {}).get("WorkingStatus", "")).strip().lower()
+                    in ("2", "cleaninareas", "room_cleaning", "segment_cleaning")
+                    or bool(dev.active_segments)
+                )
             ),
+            "active_segments": list(dev.active_segments) if dev.status in (STATUS_CLEANING, STATUS_PAUSED) else [],
             "zone_cleaning": (
                 dev.status in (STATUS_CLEANING, STATUS_PAUSED)
                 and str((dev.props or {}).get("WorkingStatus", "")).strip().lower()

@@ -2144,6 +2144,39 @@ async def test_modern_clean_rooms_auto_order_flag():
     assert start_calls[0][1]["CleanID"].startswith("360TESTSERIAL0001-")
 
 
+def test_vacuum_exposes_ordered_active_segments_while_cleaning():
+    """Vacuum entity exposes ordered active_segments only while cleaning or paused."""
+    from unittest.mock import MagicMock
+    from custom_components.botslab_vacuum.const import STATUS_CLEANING, STATUS_DOCKED, STATUS_PAUSED
+    from custom_components.botslab_vacuum.models import BotslabVacuumDevice
+    from custom_components.botslab_vacuum.vacuum import BotslabVacuumRobot
+
+    coordinator = MagicMock()
+    dev = BotslabVacuumDevice(
+        product_key="pk",
+        device_name="SN001",
+        device_title="Test Vac",
+        status=STATUS_CLEANING,
+        active_segments=[4, 1, 2],
+    )
+    coordinator.data = {"SN001": dev}
+    entity = BotslabVacuumRobot(coordinator, dev)
+
+    attrs = entity.extra_state_attributes
+    assert attrs["active_segments"] == [4, 1, 2]
+    assert attrs["segment_cleaning"] is True
+
+    dev.status = STATUS_PAUSED
+    attrs_paused = entity.extra_state_attributes
+    assert attrs_paused["active_segments"] == [4, 1, 2]
+    assert attrs_paused["segment_cleaning"] is True
+
+    dev.status = STATUS_DOCKED
+    attrs_docked = entity.extra_state_attributes
+    assert attrs_docked["active_segments"] == []
+    assert attrs_docked["segment_cleaning"] is False
+
+
 @pytest.mark.asyncio
 async def test_modern_clean_rooms_no_fallback_to_clean_zone():
     """Verify that if StartCleanInAreas fails, clean_zone is NOT called (no rect fallback)."""

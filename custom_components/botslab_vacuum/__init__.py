@@ -832,6 +832,8 @@ def _register_services(hass: HomeAssistant) -> None:
                 rooms_config=rooms_config,
                 auto_order=auto_order,
             )
+            if hasattr(coordinator, "set_active_room_order"):
+                coordinator.set_active_room_order(dev.device_name, target_ids)
             coordinator.clear_map_cache(dev.device_name)
             await coordinator.async_request_refresh()
             coordinator.watch_state_transition(dev.device_name, initial_status=initial_status)

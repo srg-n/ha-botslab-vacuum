@@ -1002,6 +1002,7 @@ class BotslabModernClient(BotslabBaseApiClient):
                 BotslabRoom(
                     room_id=rid,
                     name=name,
+                    order=int(entry.get("order") or entry.get("cleanOrder") or 0),
                     clean_state=int(entry.get("cleanTimes") or 0),
                     color=str(entry.get("color") or ""),
                     outline=tuple(outline),
@@ -1829,7 +1830,7 @@ class BotslabModernClient(BotslabBaseApiClient):
 
         for r in room_list:
             rid = r.get("id")
-            str_rid = str(rid)
+            str_rid = str(rid).strip() if rid is not None else ""
             if rid in int_room_ids or str_rid in str_room_ids:
                 rcfg = norm_room_cfg.get(str_rid, {})
                 r_repeats = rcfg.get("repeat_times", repeat_times)

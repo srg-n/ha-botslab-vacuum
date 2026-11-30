@@ -140,6 +140,12 @@ export const en = {
   room_display: {
     selected_rooms: 'Selected Rooms:',
     selected_label: 'Selected:',
+    cleaning_order_label: 'Cleaning order:',
+    clean_in_order: 'Clean in order',
+    auto_order: 'Auto order',
+    clean_in_order_hint: 'Rooms will be cleaned in the exact numbered order you tap them',
+    auto_order_hint: 'Robot will choose the shortest route automatically',
+    remove_room: 'Remove {{name}}',
   },
 
   // Cleaning Mode Button
@@ -265,8 +271,11 @@ export const en = {
   suction_levels: {
     quiet: 'Quiet',
     standard: 'Standard',
+    medium: 'Medium',
+    powerful: 'Powerful',
     strong: 'Turbo',
     turbo: 'Max',
+    max: 'Max',
   },
 
   // Mop Washing Frequency

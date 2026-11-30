@@ -6,13 +6,43 @@
   pointer-events: none;
   z-index: 8;
 
+  &__group--selected {
+    filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.25));
+  }
+
   &__bg {
     fill: var(--room-label-bg, rgba(15, 23, 42, 0.78));
+
+    &--selected {
+      fill: var(--surface-bg, #ffffff);
+      stroke: var(--accent-color, #4f46e5);
+    }
   }
 
   &__text {
     fill: var(--room-label-color, #ffffff);
     font-weight: 600;
     font-family: inherit;
+
+    &--selected {
+      fill: var(--text-primary, #0f172a);
+    }
+  }
+
+  &__badge {
+    fill: var(--accent-color, #4f46e5);
+  }
+
+  &__badge-text {
+    fill: #ffffff;
+    font-weight: 700;
+    font-family: inherit;
+  }
+
+  &__badge-check {
+    fill: none;
+    stroke: #ffffff;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 }

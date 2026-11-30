@@ -16,6 +16,7 @@ const SUCTION_SHORT: Record<string, string> = {
   quiet: 'Q',
   silent: 'Q',
   standard: 'S',
+  medium: 'M',
   strong: 'P',
   powerful: 'P',
   turbo: 'P',

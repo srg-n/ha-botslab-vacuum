@@ -432,6 +432,7 @@ class BotslabVacuumDevice:
     carpet_mode: int = 0
     saved_maps: list[dict[str, Any]] = field(default_factory=list)
     saved_carpets: list[dict[str, Any]] = field(default_factory=list)
+    active_segments: list[int] = field(default_factory=list)
     ip_address: str = ""
 
     @property

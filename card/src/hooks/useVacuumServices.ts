@@ -133,13 +133,15 @@ export function useVacuumServices({
       segments: number[],
       count: number,
       repeats: number = 1,
-      roomsConfig?: RoomsConfig
+      roomsConfig?: RoomsConfig,
+      cleanInOrder: boolean = true
     ) => {
-      logger.debug('Vacuum', 'Clean segments', { entityId, segments, count, repeats, roomsConfig });
+      logger.debug('Vacuum', 'Clean segments', { entityId, segments, count, repeats, roomsConfig, cleanInOrder });
       const serviceData: Record<string, unknown> = {
         entity_id: entityId,
         room_ids: segments,
         repeat_times: repeats,
+        auto_order: !cleanInOrder,
       };
       if (roomsConfig && Object.keys(roomsConfig).length > 0) {
         serviceData.rooms_config = roomsConfig;
@@ -252,7 +254,8 @@ export function useVacuumServices({
       imageWidth?: number,
       imageHeight?: number,
       repeats: number = 1,
-      roomsConfig?: RoomsConfig
+      roomsConfig?: RoomsConfig,
+      cleanInOrder: boolean = true
     ) => {
       logger.debug('Vacuum', 'Handle clean', {
         mode,
@@ -262,6 +265,7 @@ export function useVacuumServices({
         imageHeight,
         repeats,
         roomsConfig,
+        cleanInOrder,
       });
 
       switch (mode) {
@@ -270,7 +274,13 @@ export function useVacuumServices({
           break;
         case 'room':
           if (selectedRooms.size > 0) {
-            await handleCleanSegments(Array.from(selectedRooms.keys()), selectedRooms.size, repeats, roomsConfig);
+            await handleCleanSegments(
+              Array.from(selectedRooms.keys()),
+              selectedRooms.size,
+              repeats,
+              roomsConfig,
+              cleanInOrder
+            );
           } else {
             logger.debug('Vacuum', 'No rooms selected');
             onSuccess?.(t('toast.select_rooms_first'));

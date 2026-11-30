@@ -48,6 +48,7 @@ from .const import (
     STATION_STATUS_WASHING_MOP,
     STATUS_CLEANING,
     STATUS_ERROR,
+    STATUS_PAUSED,
     TANK_STATE_EMPTY,
     TANK_STATE_FULL,
     TANK_STATE_MISSING,
@@ -543,6 +544,26 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         # Unix timestamp (with grace) until which a locally acknowledged area write must
         # not be overwritten by an older cloud map document.
         self._pending_area_writes: dict[str, float] = {}
+        self._active_room_order: dict[str, list[int]] = {}
+
+    def set_active_room_order(self, sn: str, room_ids: list[str | int]) -> None:
+        """Record the dispatched room-cleaning sequence so UI overlays stay in sync."""
+        cache = getattr(self, "_active_room_order", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._active_room_order = cache
+        ordered: list[int] = []
+        for r in room_ids:
+            try:
+                rid = int(str(r).strip())
+                if rid not in ordered:
+                    ordered.append(rid)
+            except (ValueError, TypeError):
+                continue
+        if ordered:
+            cache[sn] = ordered
+        else:
+            cache.pop(sn, None)
 
     def get_map_version(self, sn: str) -> int:
         """Return the current rendered map revision counter for a device."""
@@ -1204,6 +1225,27 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                     dev_map_info, no_go_zones=list(active_no_go)
                 )
 
+            rooms_for_dev = self._rooms_cache.get(sn, [])
+            active_room_cache = getattr(self, "_active_room_order", None)
+            if status not in (STATUS_CLEANING, STATUS_PAUSED):
+                if isinstance(active_room_cache, dict):
+                    active_room_cache.pop(sn, None)
+                active_segments: list[int] = []
+            else:
+                cached_order = (
+                    list(active_room_cache.get(sn, []))
+                    if isinstance(active_room_cache, dict)
+                    else []
+                )
+                if cached_order:
+                    active_segments = cached_order
+                else:
+                    ordered_rooms = sorted(
+                        (r for r in rooms_for_dev if getattr(r, "order", 0) > 0),
+                        key=lambda r: r.order,
+                    )
+                    active_segments = [r.room_id for r in ordered_rooms]
+
             dev = BotslabVacuumDevice(
                 product_key=pk,
                 device_name=sn,
@@ -1223,7 +1265,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 status=status,
                 fan_speed=fan_speed,
                 consumables=consumables,
-                rooms=self._rooms_cache.get(sn, []),
+                rooms=rooms_for_dev,
+                active_segments=active_segments,
                 mop_installed=mop_installed,
                 water_tank_installed=water_tank_installed,
                 water_level=water_level_int,
@@ -1574,6 +1617,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 repeat_times=passes,
                 fan_speed=suction if suction and suction != "auto" else None,
             )
+            self.set_active_room_order(sn, room_ids)
         else:
             if suction and suction != "auto":
                 await self.api.set_fan_speed(sn, pk, suction)

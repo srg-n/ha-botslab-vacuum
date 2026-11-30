@@ -100,12 +100,14 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
     shortcutsModalOpened,
     settingsPanelOpened,
     repeatCount,
+    cleanInOrder,
     setSelectedMode,
     setSelectedRooms,
     setSelectedZones,
     setModalOpened,
     setShortcutsModalOpened,
     setSettingsPanelOpened,
+    toggleCleanInOrder,
     handleModeChange,
     handleAreaSelectionModeChange,
     handleRoomToggle,
@@ -135,6 +137,7 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
 
   // Check if vacuum is actively cleaning (state === 'cleaning' or started attribute)
   const isCleaning = entity ? entity.state === 'cleaning' || getAttr(entity.attributes.started, false) : false;
+  const isBusy = isCleaning || entity?.state === 'paused' || entity?.state === 'returning';
   const isSegmentCleaning = entity ? entity.attributes.segment_cleaning === true : false;
 
   const acceptedFloorId = useRef<string | number | null | undefined>(undefined);
@@ -250,7 +253,8 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
         activeImageDimensions?.width,
         activeImageDimensions?.height,
         repeatCount,
-        roomsConfig
+        roomsConfig,
+        cleanInOrder
       );
     } finally {
       cleanInFlight.current = false;
@@ -262,6 +266,7 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
     selectedZones,
     activeImageDimensions,
     repeatCount,
+    cleanInOrder,
     config.entity,
     handleClean,
     handleSaveNoGoZone,
@@ -348,6 +353,7 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
               defaultRoomView={config.default_room_view}
               onZoneDeleted={showToast}
               isFloorSwitching={!mapFloor.floorReady}
+              cleanInOrder={cleanInOrder}
             />
           </div>
 
@@ -360,7 +366,15 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
             />
 
             <div className="dreame-vacuum-card__controls">
-              {selectedMode === 'room' && <RoomSelectionDisplay selectedRooms={selectedRooms} />}
+              {selectedMode === 'room' && (
+                <RoomSelectionDisplay
+                  selectedRooms={selectedRooms}
+                  cleanInOrder={cleanInOrder}
+                  onToggleCleanInOrder={toggleCleanInOrder}
+                  onRemoveRoom={handleRoomToggleWithToast}
+                  disabled={isBusy}
+                />
+              )}
 
               <ModeTabs
                 selectedMode={effectiveMode}

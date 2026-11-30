@@ -142,6 +142,12 @@ export const tr: Translation = {
   room_display: {
     selected_rooms: 'Seçili Odalar:',
     selected_label: 'Seçili:',
+    cleaning_order_label: 'Temizlik sırası:',
+    clean_in_order: 'Sırayla temizle',
+    auto_order: 'Otomatik sıra',
+    clean_in_order_hint: 'Odalar dokunduğunuz numara sırasına göre temizlenir',
+    auto_order_hint: 'Robot en kısa rotayı otomatik seçer',
+    remove_room: '{{name}} seçimini kaldır',
   },
 
   // Cleaning Mode Button
@@ -267,8 +273,11 @@ export const tr: Translation = {
   suction_levels: {
     quiet: 'Sessiz',
     standard: 'Standart',
+    medium: 'Orta',
+    powerful: 'Güçlü',
     strong: 'Güçlü',
     turbo: 'Maksimum',
+    max: 'Maksimum',
   },
 
   // Mop Washing Frequency

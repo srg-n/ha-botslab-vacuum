@@ -88,6 +88,7 @@ export const STORAGE_KEY = {
   AREA_SELECTION_MODE: 'dreame-vacuum-card:area_selection_mode',
   ROOM_SELECTS: 'dreame-vacuum-card:room_selects',
   REPEAT_COUNT: 'dreame-vacuum-card:repeat_count',
+  CLEAN_IN_ORDER: 'dreame-vacuum-card:clean_in_order',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEY)[keyof typeof STORAGE_KEY];

@@ -57,6 +57,25 @@ function clearRepeatCount(storageKey: string): void {
   }
 }
 
+function loadCleanInOrder(storageKey: string): boolean {
+  try {
+    const stored = localStorage.getItem(storageKey);
+    if (stored === 'false') return false;
+    if (stored === 'true') return true;
+  } catch {
+    // localStorage not available
+  }
+  return true;
+}
+
+function saveCleanInOrder(storageKey: string, enabled: boolean): void {
+  try {
+    localStorage.setItem(storageKey, String(enabled));
+  } catch {
+    // localStorage not available
+  }
+}
+
 interface UseCardUIStateOptions {
   vacuumEntityId: string;
   defaultMode?: CleaningSelectionMode;
@@ -65,6 +84,7 @@ interface UseCardUIStateOptions {
 export function useCardUIState({ vacuumEntityId, defaultMode = DEFAULTS.MODE }: UseCardUIStateOptions) {
   const areaSelectionModeKey = vacuumStorageKey(STORAGE_KEY.AREA_SELECTION_MODE, vacuumEntityId);
   const repeatCountKey = vacuumStorageKey(STORAGE_KEY.REPEAT_COUNT, vacuumEntityId);
+  const cleanInOrderKey = vacuumStorageKey(STORAGE_KEY.CLEAN_IN_ORDER, vacuumEntityId);
   const [selectedMode, setSelectedMode] = useState<CleaningSelectionMode>(defaultMode);
   const [areaSelectionMode, setAreaSelectionMode] = useState<AreaSelectionMode>(() =>
     loadAreaSelectionMode(areaSelectionModeKey)
@@ -75,6 +95,7 @@ export function useCardUIState({ vacuumEntityId, defaultMode = DEFAULTS.MODE }: 
   const [shortcutsModalOpened, setShortcutsModalOpened] = useState(false);
   const [settingsPanelOpened, setSettingsPanelOpened] = useState(false);
   const [repeatCount, setRepeatCount] = useState<RepeatCount>(() => loadRepeatCount(repeatCountKey));
+  const [cleanInOrder, setCleanInOrderState] = useState<boolean>(() => loadCleanInOrder(cleanInOrderKey));
 
   const handleModeChange = useCallback((mode: CleaningSelectionMode) => {
     logger.debug('UI', 'Mode changed:', mode);
@@ -142,6 +163,24 @@ export function useCardUIState({ vacuumEntityId, defaultMode = DEFAULTS.MODE }: 
     logger.debug('UI', 'Repeat count reset to 1');
   }, [repeatCountKey]);
 
+  const setCleanInOrder = useCallback(
+    (enabled: boolean) => {
+      setCleanInOrderState(enabled);
+      saveCleanInOrder(cleanInOrderKey, enabled);
+      logger.debug('UI', 'Clean in order set to', enabled);
+    },
+    [cleanInOrderKey]
+  );
+
+  const toggleCleanInOrder = useCallback(() => {
+    setCleanInOrderState((prev) => {
+      const next = !prev;
+      saveCleanInOrder(cleanInOrderKey, next);
+      logger.debug('UI', 'Clean in order toggled to', next);
+      return next;
+    });
+  }, [cleanInOrderKey]);
+
   return {
     selectedMode,
     areaSelectionMode,
@@ -151,12 +190,15 @@ export function useCardUIState({ vacuumEntityId, defaultMode = DEFAULTS.MODE }: 
     shortcutsModalOpened,
     settingsPanelOpened,
     repeatCount,
+    cleanInOrder,
     setSelectedMode,
     setSelectedRooms,
     setSelectedZones: handleZoneChange,
     setModalOpened: handleModalOpen,
     setShortcutsModalOpened: handleShortcutsModalOpen,
     setSettingsPanelOpened: handleSettingsPanelOpen,
+    setCleanInOrder,
+    toggleCleanInOrder,
     handleModeChange,
     handleAreaSelectionModeChange,
     handleRoomToggle,

@@ -143,4 +143,27 @@ describe('resolveCleaningSelection', () => {
     expect(update.rooms).toBeNull();
     expect(update.clearZone).toBe(false);
   });
+
+  it('updates selection when active segment order changes', () => {
+    const initialOrder = new Map([
+      [1, 'Living Room'],
+      [2, 'Kitchen'],
+    ]);
+    const reversedOrder = new Map([
+      [2, 'Kitchen'],
+      [1, 'Living Room'],
+    ]);
+
+    const update = resolveCleaningSelection({
+      floorChanged: false,
+      mapReady: true,
+      isSegmentCleaning: true,
+      selectedRooms: initialOrder,
+      activeSegments: reversedOrder,
+    });
+
+    expect(update.rooms).toBe(reversedOrder);
+    expect([...(update.rooms?.keys() ?? [])]).toEqual([2, 1]);
+    expect(update.selectRoomMode).toBe(true);
+  });
 });

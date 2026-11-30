@@ -35,6 +35,7 @@ interface VacuumMapProps {
   defaultRoomView?: RoomViewMode;
   onZoneDeleted?: (message: string) => void;
   isFloorSwitching?: boolean;
+  cleanInOrder?: boolean;
 }
 
 function measurePicture(img: HTMLImageElement): PictureRect | null {
@@ -98,6 +99,7 @@ export function VacuumMap({
   defaultRoomView = 'map',
   onZoneDeleted,
   isFloorSwitching = false,
+  cleanInOrder = true,
 }: VacuumMapProps) {
   const { t } = useTranslation();
   const hass = useHass();
@@ -168,7 +170,13 @@ export function VacuumMap({
   const hasDimensions = imageDimensions.width > 0 && imageDimensions.height > 0;
   const showVacuumMarker = overlays.includes('vacuum') && vacuumPosition && hasDimensions && transform;
   const showChargerMarker = overlays.includes('charger') && chargerPosition && hasDimensions && transform;
-  const showRoomLabels = overlays.includes('room_labels') && hasDimensions && transform;
+  const showAllRoomLabels = overlays.includes('room_labels') && hasDimensions && transform;
+  const showSelectedRoomLabels =
+    selectedRooms.size > 0 &&
+    (selectedMode === 'room' || entity.attributes.segment_cleaning === true) &&
+    hasDimensions &&
+    transform;
+  const showRoomLabels = Boolean(showAllRoomLabels || showSelectedRoomLabels);
 
   const handleImageLoad = useCallback(
     (e: React.SyntheticEvent<HTMLImageElement>) => {
@@ -269,19 +277,22 @@ export function VacuumMap({
                     />
                   )}
 
-                  {showRoomLabels && (
+                  {showRoomLabels && transform && (
                     <RoomLabels
                       rooms={parsedRooms}
                       transform={transform}
                       imageWidth={imageDimensions.width}
                       imageHeight={imageDimensions.height}
                       scale={config.room_label_scale}
+                      selectedRooms={selectedRooms}
+                      cleanInOrder={cleanInOrder}
+                      onlySelected={!showAllRoomLabels}
                     />
                   )}
 
                   {selectedMode === 'room' &&
                     effectiveRoomViewMode === 'map' &&
-                    roomSelectionEnabled &&
+                    (roomSelectionEnabled || selectedRooms.size > 0) &&
                     imageDimensions.width > 0 &&
                     imageDimensions.height > 0 &&
                     transform && (
@@ -345,7 +356,12 @@ export function VacuumMap({
           )}
 
           {effectiveRoomViewMode === 'list' && roomSelectionEnabled && (
-            <RoomListView rooms={parsedRooms} selectedRooms={selectedRooms} onRoomToggle={onRoomToggle} />
+            <RoomListView
+              rooms={parsedRooms}
+              selectedRooms={selectedRooms}
+              onRoomToggle={onRoomToggle}
+              cleanInOrder={cleanInOrder}
+            />
           )}
         </>
       )}

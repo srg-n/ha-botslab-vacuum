@@ -70,8 +70,8 @@ export interface CleaningSelectionUpdate {
 
 function sameRoomIds(left: Map<number, string>, right: Map<number, string>): boolean {
   if (left.size !== right.size) return false;
-  const leftIds = [...left.keys()].sort();
-  const rightIds = [...right.keys()].sort();
+  const leftIds = [...left.keys()];
+  const rightIds = [...right.keys()];
   return leftIds.every((id, index) => id === rightIds[index]);
 }
 
