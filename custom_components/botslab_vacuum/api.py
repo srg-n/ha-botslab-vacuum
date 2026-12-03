@@ -52,8 +52,10 @@ class BotslabVacuumApi(BotslabModernClient):
         self._legacy_client._legacy_cached_status = self._legacy_cached_status
         self._legacy_client._legacy_live_status = self._legacy_live_status
         self._legacy_client._legacy_live_maps = self._legacy_live_maps
+        self._legacy_client._legacy_map_events = self._legacy_map_events
         self._legacy_client._legacy_consumables = self._legacy_consumables
         self._legacy_client._legacy_device_cache = self._legacy_device_cache
+        self._legacy_client._status_cooldown_state = self._status_cooldown_state
 
     @property
     def is_legacy_360(self) -> bool:
@@ -170,6 +172,20 @@ class BotslabVacuumApi(BotslabModernClient):
     async def get_latest_clean_record(self, sn: str) -> dict[str, Any] | None:
         """Fetch latest clean record from legacy Qihoo 360 cloud."""
         return await self._legacy_client.get_latest_clean_record(sn)
+
+    async def resolve_legacy_map_push(
+        self, protocol: Any, *, depth: int = 0
+    ) -> dict[str, Any] | None:
+        """Unwrap Legacy 360 MapInfo from 20002, composite 30000 cmds, or pushDataUrl."""
+        return await self._legacy_client.resolve_legacy_map_push(protocol, depth=depth)
+
+    async def request_legacy_live_map(
+        self, sn: str, *, wait_timeout: float = 3.0
+    ) -> dict[str, Any] | None:
+        """Trigger infoType 30000 LOAD_DATA and wait briefly for a live MapInfo push."""
+        return await self._legacy_client.request_legacy_live_map(
+            sn, wait_timeout=wait_timeout
+        )
 
     async def _legacy_360_get_properties(
         self, sn: str, product_key: str = ""
@@ -415,6 +431,14 @@ class BotslabVacuumApi(BotslabModernClient):
         if self.is_legacy_360:
             return {}
         return await super().start_sync_map_to_oss(sn, product_key, sync_duration)
+
+    async def start_map_sync(
+        self, sn: str, product_key: str, duration_s: int = 60
+    ) -> dict[str, Any]:
+        """Request a fresh map upload from active backend (OSS sync or Legacy 360 30000)."""
+        if self.is_legacy_360:
+            return await self._legacy_client.start_map_sync(sn, product_key, duration_s)
+        return await super().start_map_sync(sn, product_key, duration_s)
 
     async def stop_sync_map_to_oss(self, sn: str, product_key: str) -> dict[str, Any]:
         """Stop rapid map streaming."""

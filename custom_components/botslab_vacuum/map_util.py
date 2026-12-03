@@ -17,11 +17,19 @@ Features:
 from __future__ import annotations
 
 import base64
+import binascii
 import io
 import math
 import struct
 import zlib
 from typing import Any
+
+MAX_MAP_CELLS = 1_000_000
+MAX_MAP_SIDE_PX = 2048
+MAX_ENCODED_MAP_LENGTH = 3_000_000
+
+PIXEL_ENCODING_MODERN = "modern"
+PIXEL_ENCODING_LEGACY_360 = "legacy_360"
 
 # Color Palette (RGB / RGBA) - Modern sleek transparent dark-mode palette
 C_UNKNOWN = (0, 0, 0, 0)
@@ -52,6 +60,28 @@ ROOM_PALETTE: list[tuple[int, int, int]] = [
 ]
 
 
+def normalize_base64(value: str) -> str:
+    """Normalize form/URL-decoded base64 strings (space -> '+') and restore '=' padding."""
+    # Only strip line breaks/tabs so a leading or trailing space that was a
+    # form-decoded '+' character is preserved as '+'.
+    cleaned = value.strip("\r\n\t").replace(" ", "+")
+    pad = -len(cleaned) % 4
+    if pad:
+        cleaned += "=" * pad
+    return cleaned
+
+
+def decode_base64_payload(value: str, *, strict: bool = True) -> bytes:
+    """Decode base64 payload after restoring form-decoded '+' signs and padding."""
+    if not isinstance(value, str) or not value.strip("\r\n\t"):
+        raise ValueError("Map payload is empty")
+    normalized = normalize_base64(value)
+    try:
+        return base64.b64decode(normalized, validate=strict)
+    except (ValueError, binascii.Error) as err:
+        raise ValueError("Invalid Base64 map payload") from err
+
+
 def decompress_lz4_block(src: bytes, uncompressed_size: int) -> bytes:
     """Decompress raw LZ4 block into bytes.
 
@@ -60,6 +90,8 @@ def decompress_lz4_block(src: bytes, uncompressed_size: int) -> bytes:
     offset terminates the block instead of raising: a bad map should render as
     a partial or blank camera frame, never take the entity down.
     """
+    if uncompressed_size <= 0 or not src:
+        return b""
     dst = bytearray()
     src_len = len(src)
     ip = 0
@@ -74,7 +106,7 @@ def decompress_lz4_block(src: bytes, uncompressed_size: int) -> bytes:
                 lit_len += s
                 if s != 255:
                     break
-        lit_len = min(lit_len, uncompressed_size - len(dst))
+        lit_len = min(lit_len, uncompressed_size - len(dst), src_len - ip)
         dst.extend(src[ip : ip + lit_len])
         ip += lit_len
         if len(dst) >= uncompressed_size or ip + 1 >= src_len:
@@ -89,14 +121,57 @@ def decompress_lz4_block(src: bytes, uncompressed_size: int) -> bytes:
                 match_len += s
                 if s != 255:
                     break
-        match_pos = len(dst) - offset
-        if not 0 <= match_pos < len(dst):
+        if offset == 0 or offset > len(dst):
             break
         match_len = min(match_len, uncompressed_size - len(dst))
-        for _ in range(match_len):
-            dst.append(dst[match_pos])
-            match_pos += 1
+        start = len(dst) - offset
+        if match_len <= offset:
+            dst.extend(dst[start : start + match_len])
+        else:
+            pattern = dst[start:]
+            repeats, remainder = divmod(match_len, offset)
+            dst.extend(pattern * repeats)
+            if remainder:
+                dst.extend(pattern[:remainder])
     return bytes(dst)
+
+
+def decode_lz4_map_grid(
+    map_b64: str,
+    width: int,
+    height: int,
+    *,
+    lz4_len: int | None = None,
+    max_cells: int = MAX_MAP_CELLS,
+    decompressor: Any = None,
+) -> bytes:
+    """Validate grid bounds, normalize Base64, verify lz4_len, and decompress LZ4 cells."""
+    if isinstance(width, bool) or isinstance(height, bool) or width <= 0 or height <= 0:
+        raise ValueError(f"Invalid map dimensions: {width}x{height}")
+    cell_count = width * height
+    if cell_count > max_cells:
+        raise ValueError(f"Map grid {width}x{height} exceeds maximum {max_cells} cells")
+    if not isinstance(map_b64, str) or not map_b64.strip("\r\n\t"):
+        raise ValueError("Map payload is missing")
+
+    encoded_limit = min(MAX_ENCODED_MAP_LENGTH, 4 * ((2 * cell_count + 3) // 3) + 16)
+    if len(map_b64) > encoded_limit:
+        raise ValueError("Encoded map grid exceeds supported input limit")
+
+    compressed = decode_base64_payload(map_b64, strict=True)
+    if lz4_len is not None:
+        if isinstance(lz4_len, bool) or not isinstance(lz4_len, int) or lz4_len < 0:
+            raise ValueError("MapInfo lz4_len must be a non-negative integer")
+        if lz4_len != len(compressed):
+            raise ValueError(
+                f"MapInfo lz4_len {lz4_len} does not match compressed payload size {len(compressed)}"
+            )
+
+    decomp_fn = decompressor or decompress_lz4_block
+    pixels = decomp_fn(compressed, cell_count)
+    if len(pixels) != cell_count:
+        raise ValueError(f"decompressed size {len(pixels)} != expected {cell_count}")
+    return pixels
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +305,10 @@ def render_map_png(
     height: int,
     pixels: bytes,
     room_polygons: list[tuple[list[tuple[float, float]], tuple[int, int, int]]] | None = None,
+    *,
+    pixel_encoding: str = PIXEL_ENCODING_MODERN,
+    mirror_x: bool = False,
+    flip_y: bool = True,
 ) -> bytes:
     """Render 2D grid pixels into PNG bytes with dark theme styling (pure Python)."""
     overlay: dict[int, dict[int, tuple[int, int, int]]] = {}
@@ -240,18 +319,20 @@ def render_map_png(
                 for x in range(start, end + 1):
                     row[x] = color
 
+    floor_values = (255,) if pixel_encoding == PIXEL_ENCODING_LEGACY_360 else (1, 127)
     raw_rows = bytearray()
     for y in range(height):
         raw_rows.append(0)  # Filter type: None
-        row_y = height - 1 - y
+        row_y = (height - 1 - y) if flip_y else y
         row_overlay = overlay.get(y, {})
         base = row_y * width
         for x in range(width):
-            val = pixels[base + x]
+            src_x = (width - 1 - x) if mirror_x else x
+            val = pixels[base + src_x]
             # Obstacles & walls (val == 0) are strictly prioritized on top and never overwritten by room overlay
             if val == 0:
                 raw_rows.extend(C_OBSTACLE)
-            elif val in (1, 127):  # Explored floor
+            elif val in floor_values:  # Explored floor
                 if (color := row_overlay.get(x)) is not None:
                     raw_rows.extend((color[0], color[1], color[2], 255))
                 else:
@@ -280,9 +361,21 @@ def render_map_png(
 # Pillow High-Resolution Crop & Overlay Renderer
 # ---------------------------------------------------------------------------
 
-def _heading_rad(angle_raw: float) -> float:
-    """Convert device angle (degrees CCW) to screen radians (Y down)."""
-    return -math.radians(angle_raw)
+def _heading_rad(
+    angle_raw: float,
+    *,
+    mirror_x: bool = False,
+    flip_y: bool = True,
+) -> float:
+    """Convert device angle (degrees CCW) to screen radians matching map orientation."""
+    rad = math.radians(angle_raw)
+    if mirror_x and not flip_y:
+        return math.pi - rad
+    if mirror_x and flip_y:
+        return math.pi + rad
+    if not flip_y:
+        return rad
+    return -rad
 
 
 def render_map_advanced(
@@ -302,35 +395,51 @@ def render_map_advanced(
     scale: int = 4,
     margin_cells: int = 4,
     draw_robot: bool = False,
-) -> tuple[bytes, tuple[int, int, int, int, int]]:
-    """Render high-resolution map with Pillow adhering to native Botslab layer order.
+    *,
+    pixel_encoding: str = PIXEL_ENCODING_MODERN,
+    mirror_x: bool = False,
+    flip_y: bool = True,
+    max_side_px: int = MAX_MAP_SIDE_PX,
+) -> tuple[bytes, tuple[int, int, int, int, int | float]]:
+    """Render high-resolution map with Pillow adhering to native Botslab/360 layer order.
 
-    Layer Compositing Pipeline:
-      1. Canvas Background (Transparent)
-      2. Floor Space (val == 127 or 1) tinted with modern slate C_FLOOR
-      3. Room Polygons Fill (applied to floor only)
-      4. Room Dividing Outlines
-      5. OBSTACLES & WALLS (val == 0) stamped ON TOP with 100% opacity C_OBSTACLE
-         with 1-pixel dilation filter for high-DPI clarity.
-      6. Carpet Polygons (C_CARPET_FILL cyan with white outline)
-      7. Active Cleaning Zones (Blue translucent)
-      8. No-Go Forbidden Zones & Virtual Walls (Red translucent)
-      9. Trajectory Trail / Path (C_PATH white curve)
-      10. Charging Dock Station Glyph
-      11. Live Robot Circle Marker + Heading Arrow (if draw_robot)
+    Modern Botslab profile (default):
+      - floor cells: 1, 127; obstacle: 0; unknown: 255/other
+      - orientation: mirror_x=False, flip_y=True
+
+    Legacy 360 profile (S6/S7):
+      - floor cells: 255; obstacle: 0; unknown: 127/other
+      - orientation: mirror_x=True, flip_y=False (row 0 = y_min at top)
+
+    Oversized grids are downscaled so the longest rendered side does not exceed
+    ``max_side_px`` (default 2048px), preserving crisp 4x on all normal/large homes.
     """
     try:
         from PIL import Image, ImageDraw, ImageFilter
     except ImportError:
         # Fallback to pure-Python render
-        fallback_bytes = render_map_png(width, height, pixels)
+        fallback_bytes = render_map_png(
+            width,
+            height,
+            pixels,
+            pixel_encoding=pixel_encoding,
+            mirror_x=mirror_x,
+            flip_y=flip_y,
+        )
         return fallback_bytes, (0, width - 1, 0, height - 1, 1)
 
-    # 1. Base occupancy grid image (flip Y for Cartesian world coordinates)
-    lflip = Image.frombytes("L", (width, height), pixels).transpose(Image.FLIP_TOP_BOTTOM)
+    floor_values = (255,) if pixel_encoding == PIXEL_ENCODING_LEGACY_360 else (1, 127)
+    active_values = (0, *floor_values)
 
-    # 2. Determine non-empty content bounding box (127/1=floor, 0=wall)
-    alpha = lflip.point(lambda v: 255 if v in (0, 1, 127) else 0)
+    # 1. Base occupancy grid image with profile-specific orientation
+    lflip = Image.frombytes("L", (width, height), pixels)
+    if mirror_x:
+        lflip = lflip.transpose(Image.FLIP_LEFT_RIGHT)
+    if flip_y:
+        lflip = lflip.transpose(Image.FLIP_TOP_BOTTOM)
+
+    # 2. Determine non-empty content bounding box
+    alpha = lflip.point(lambda v: 255 if v in active_values else 0)
     bbox = alpha.getbbox()
     if bbox is None:
         bbox = (0, 0, width, height)
@@ -343,25 +452,46 @@ def render_map_advanced(
 
     cmin = left
     cmax = max(left, right - 1)
-    rmin = max(0, height - lower)
-    rmax = max(rmin, height - 1 - upper)
+    if flip_y:
+        rmin = max(0, height - lower)
+        rmax = max(rmin, height - 1 - upper)
+    else:
+        rmin = upper
+        rmax = max(upper, lower - 1)
 
-    crop_w = max(1, (right - left) * scale)
-    crop_h = max(1, (lower - upper) * scale)
+    crop_cols = max(1, right - left)
+    crop_rows = max(1, lower - upper)
+    longest_cells = max(crop_cols, crop_rows)
+    cap = int(max_side_px) if max_side_px and max_side_px > 0 else 0
+    if cap and longest_cells * scale > cap:
+        eff_scale: int | float = cap / longest_cells
+        crop_w = max(1, min(cap, round(crop_cols * eff_scale)))
+        crop_h = max(1, min(cap, round(crop_rows * eff_scale)))
+    else:
+        eff_scale = scale
+        crop_w = max(1, crop_cols * scale)
+        crop_h = max(1, crop_rows * scale)
+
+    sx = crop_w / crop_cols
+    sy = crop_h / crop_rows
+    stroke_scale = max(1.0, min(sx, sy))
 
     # Helper coordinate transform: world (mm) -> cropped pixel (x, y)
     def w2p(wx_mm: float, wy_mm: float) -> tuple[float, float]:
         cx = (wx_mm / 1000.0 - x_min) / resolution
         cy = (wy_mm / 1000.0 - y_min) / resolution
-        return ((cx - cmin) * scale, (rmax - cy) * scale)
+        tx = (width - cx) if mirror_x else cx
+        if flip_y:
+            return ((tx - cmin) * sx, (rmax - cy) * sy)
+        return ((tx - cmin) * sx, (cy - rmin) * sy)
 
     # 3. Create Layer 1: Floor Background Canvas
     floor_lut_r = bytearray(256)
     floor_lut_g = bytearray(256)
     floor_lut_b = bytearray(256)
     floor_lut_a = bytearray(256)
-    floor_lut_r[127], floor_lut_g[127], floor_lut_b[127], floor_lut_a[127] = C_FLOOR
-    floor_lut_r[1], floor_lut_g[1], floor_lut_b[1], floor_lut_a[1] = C_FLOOR
+    for fv in floor_values:
+        floor_lut_r[fv], floor_lut_g[fv], floor_lut_b[fv], floor_lut_a[fv] = C_FLOOR
 
     floor_rgba = Image.merge(
         "RGBA",
@@ -395,7 +525,7 @@ def render_map_advanced(
         room_draw.polygon(poly, fill=(col[0], col[1], col[2], 160))
         # Crisp room dividing border outline (alpha 240)
         room_draw.line(
-            poly + [poly[0]], fill=(col[0], col[1], col[2], 240), width=max(1, scale // 2)
+            poly + [poly[0]], fill=(col[0], col[1], col[2], 240), width=max(1, int(stroke_scale // 2))
         )
 
     base_canvas = Image.alpha_composite(crop_floor, room_layer)
@@ -406,7 +536,11 @@ def render_map_advanced(
         .crop((left, upper, right, lower))
     )
     scaled_obstacle_mask = raw_obstacle_mask.resize((crop_w, crop_h), Image.NEAREST)
-    dilated_obstacle_mask = scaled_obstacle_mask.filter(ImageFilter.MaxFilter(size=3))
+    dilated_obstacle_mask = (
+        scaled_obstacle_mask.filter(ImageFilter.MaxFilter(size=3))
+        if stroke_scale >= 2.0
+        else scaled_obstacle_mask
+    )
 
     obstacle_layer = Image.new("RGBA", (crop_w, crop_h), C_OBSTACLE)
     final_canvas = Image.composite(obstacle_layer, base_canvas, dilated_obstacle_mask)
@@ -519,8 +653,8 @@ def render_map_advanced(
         rx, ry = float(robot_pose[0]), float(robot_pose[1])
         ang = float(robot_pose[2]) if len(robot_pose) >= 3 else 0.0
         rcx, rcy = w2p(rx, ry)
-        r = max(7, int(scale * 2.2))
-        hr = _heading_rad(ang)
+        r = max(5, int(stroke_scale * 2.2))
+        hr = _heading_rad(ang, mirror_x=mirror_x, flip_y=flip_y)
         tip = (rcx + math.cos(hr) * r * 1.8, rcy + math.sin(hr) * r * 1.8)
         base_l = (rcx + math.cos(hr + 2.5) * r, rcy + math.sin(hr + 2.5) * r)
         base_r = (rcx + math.cos(hr - 2.5) * r, rcy + math.sin(hr - 2.5) * r)
@@ -529,35 +663,49 @@ def render_map_advanced(
             [rcx - r, rcy - r, rcx + r, rcy + r],
             fill=C_ROBOT,
             outline=(255, 255, 255, 255),
-            width=max(2, scale // 3),
+            width=max(2, int(stroke_scale // 3)),
         )
 
     buf = io.BytesIO()
     final_canvas.save(buf, format="PNG")
-    return buf.getvalue(), (cmin, cmax, rmin, rmax, scale)
+    return buf.getvalue(), (cmin, cmax, rmin, rmax, eff_scale)
 
 
-def decode_and_render_map(map_json: dict[str, Any]) -> bytes | None:
-    """Decode Botslab map JSON and return PNG bytes."""
+def decode_and_render_map(
+    map_json: dict[str, Any],
+    *,
+    pixel_encoding: str = PIXEL_ENCODING_MODERN,
+    mirror_x: bool = False,
+    flip_y: bool = True,
+    max_side_px: int = MAX_MAP_SIDE_PX,
+) -> bytes | None:
+    """Decode Botslab/360 map JSON and return PNG bytes."""
     try:
         w = map_json.get("width")
         h = map_json.get("height")
         b64_map = map_json.get("map")
         if not w or not h or not b64_map:
             return None
-        compressed = base64.b64decode(b64_map)
-        raw = decompress_lz4_block(compressed, w * h)
-        if len(raw) != w * h:
-            return None
+        lz4_len = map_json.get("lz4_len")
+        raw = decode_lz4_map_grid(
+            b64_map,
+            int(w),
+            int(h),
+            lz4_len=lz4_len if isinstance(lz4_len, int) and not isinstance(lz4_len, bool) else None,
+        )
         carpets = map_json.get("carpets") or map_json.get("carpet_rect") or []
         res, _ = render_map_advanced(
-            width=w,
-            height=h,
+            width=int(w),
+            height=int(h),
             pixels=raw,
             resolution=float(map_json.get("resolution") or 0.05),
             x_min=float(map_json.get("x_min") or 0.0),
             y_min=float(map_json.get("y_min") or 0.0),
             carpets=carpets if isinstance(carpets, list) else None,
+            pixel_encoding=pixel_encoding,
+            mirror_x=mirror_x,
+            flip_y=flip_y,
+            max_side_px=max_side_px,
         )
         return res
     except Exception:

@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import errno
 import hashlib
 import json
 import logging
 import math
 import random
+import socket
 import time
 from typing import Any
 import aiohttp
@@ -19,6 +24,7 @@ from .const import (
     COOKIE_Q_360,
     LEGACY_360_USER_AGENT,
     REGIONS,
+    REQUEST_TIMEOUT,
     STATUS_CLEANING,
     STATUS_DOCKED,
     STATUS_ERROR,
@@ -27,9 +33,94 @@ from .const import (
     STATUS_RETURNING,
     USER_AGENT,
 )
+from .exceptions import BotslabApiError
 from .quc_login import derive_qid
 
 _LOGGER = logging.getLogger(__name__)
+
+_TRANSIENT_NETWORK_ERRNOS: frozenset[int] = frozenset(
+    getattr(errno, name)
+    for name in (
+        "EHOSTUNREACH",
+        "ENETUNREACH",
+        "ECONNREFUSED",
+        "ECONNRESET",
+        "ETIMEDOUT",
+        "WSAEHOSTUNREACH",
+        "WSAENETUNREACH",
+        "WSAECONNREFUSED",
+        "WSAECONNRESET",
+        "WSAETIMEDOUT",
+    )
+    if hasattr(errno, name)
+)
+
+_RETRY_BACKOFFS: dict[str, tuple[float | None, float | None]] = {
+    "network_error": (2.0, 5.0),
+    "connect_timeout": (2.0, 5.0),
+    "dns_temporary": (2.0, 5.0),
+    "http_server_error": (1.0, 3.0),
+    "http_rate_limited": (1.0, None),
+}
+
+_MAX_RETRY_AFTER_SECONDS = 3600.0
+
+
+def parse_retry_after(header_value: str | None) -> float | None:
+    """Parse HTTP Retry-After header (seconds or HTTP-date) into positive wait seconds."""
+    if not header_value or not isinstance(header_value, str):
+        return None
+    raw = header_value.strip()
+    if not raw:
+        return None
+    try:
+        secs = float(raw)
+        if math.isfinite(secs) and secs > 0:
+            return min(secs, _MAX_RETRY_AFTER_SECONDS)
+        return None
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    delta = (dt - datetime.now(timezone.utc)).total_seconds()
+    if math.isfinite(delta) and delta > 0:
+        return min(delta, _MAX_RETRY_AFTER_SECONDS)
+    return None
+
+
+def classify_transport_error(err: BaseException) -> tuple[str | None, str, int | None]:
+    """Classify a transport exception into (retry_reason, phase, os_errno)."""
+    if isinstance(err, (asyncio.TimeoutError, TimeoutError)):
+        return ("connect_timeout", "timeout", None)
+
+    seen: set[int] = set()
+    cur: BaseException | None = err
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (asyncio.TimeoutError, TimeoutError)):
+            return ("connect_timeout", "timeout", None)
+        if isinstance(cur, socket.gaierror):
+            return ("dns_temporary", "transport", getattr(cur, "errno", None))
+        os_err = getattr(cur, "os_error", None)
+        if isinstance(os_err, OSError):
+            if isinstance(os_err, socket.gaierror):
+                return ("dns_temporary", "transport", os_err.errno)
+            if os_err.errno in _TRANSIENT_NETWORK_ERRNOS:
+                return ("network_error", "transport", os_err.errno)
+        if isinstance(cur, OSError):
+            if cur.errno in _TRANSIENT_NETWORK_ERRNOS:
+                return ("network_error", "transport", cur.errno)
+        if isinstance(cur, aiohttp.ServerDisconnectedError):
+            return ("network_error", "transport", None)
+        cur = cur.__cause__ or cur.__context__
+
+    return (None, "transport", None)
 
 _ROOM_COLORS: tuple[tuple[int, int, int], ...] = (
     (38, 62, 104),
@@ -200,8 +291,202 @@ class BotslabBaseApiClient:
         self._legacy_cached_status: dict[str, str] = {}
         self._legacy_live_status: dict[str, dict[str, Any]] = {}
         self._legacy_live_maps: dict[str, dict[str, Any]] = {}
+        self._legacy_map_events: dict[str, asyncio.Event] = {}
         self._legacy_consumables: dict[str, dict[str, Any]] = {}
         self._legacy_device_cache: dict[str, dict[str, Any]] = {}
+
+        # Client-wide Retry-After cooldown state: [until_monotonic, status_code]
+        self._status_cooldown_state: list[Any] = [0.0, 0]
+
+    def check_status_cooldown(self) -> None:
+        """Raise immediately if an active HTTP 429/503 Retry-After cooldown is in effect."""
+        until = float(self._status_cooldown_state[0] or 0.0)
+        status_code = int(self._status_cooldown_state[1] or 0)
+        if until <= 0.0:
+            return
+        remaining = until - time.monotonic()
+        if remaining <= 0.0:
+            self._status_cooldown_state[0] = 0.0
+            self._status_cooldown_state[1] = 0
+            return
+        _LOGGER.debug(
+            "Status cooldown active: http_status=%d remaining_s=%.2f reason=retry_after",
+            status_code,
+            remaining,
+        )
+        raise BotslabApiError(
+            "Robot status request deferred by Retry-After",
+            phase="http-cooldown",
+            status_code=status_code,
+            safe_message="Robot status request deferred by Retry-After",
+        )
+
+    def record_retry_after(self, status_code: int, retry_after_s: float) -> None:
+        """Record or extend the client-wide status cooldown from Retry-After."""
+        if not math.isfinite(retry_after_s) or retry_after_s <= 0.0:
+            return
+        until = time.monotonic() + min(retry_after_s, _MAX_RETRY_AFTER_SECONDS)
+        if until > float(self._status_cooldown_state[0] or 0.0):
+            self._status_cooldown_state[0] = until
+            self._status_cooldown_state[1] = int(status_code)
+
+    async def _request_json_with_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        operation: str,
+        is_status_poll: bool = False,
+        total_timeout: float = 25.0,
+        request_timeout: float = REQUEST_TIMEOUT,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Execute an HTTP JSON request with bounded transient retry and Retry-After cooldown."""
+        if is_status_poll:
+            self.check_status_cooldown()
+
+        deadline = time.monotonic() + max(1.0, float(total_timeout))
+        req_fn = getattr(self.session, method.lower())
+        max_attempts = 3
+
+        for attempt in range(1, max_attempts + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise BotslabApiError(
+                    f"{operation} exceeded its total time budget",
+                    phase="timeout",
+                    safe_message="Request exceeded its total time budget",
+                )
+
+            per_call_timeout = min(float(request_timeout), max(1.0, remaining))
+            call_kwargs = dict(kwargs)
+            call_kwargs.setdefault(
+                "timeout", aiohttp.ClientTimeout(total=per_call_timeout)
+            )
+
+            try:
+                async with req_fn(url, **call_kwargs) as resp:
+                    status = getattr(resp, "status", None)
+                    headers = getattr(resp, "headers", None)
+                    retry_after_s = (
+                        parse_retry_after(headers.get("Retry-After"))
+                        if isinstance(headers, Mapping)
+                        else None
+                    )
+
+                    if isinstance(status, int) and not isinstance(status, bool):
+                        if status in (429, 503) and retry_after_s is not None:
+                            self.record_retry_after(status, retry_after_s)
+
+                        if status in (502, 503, 504, 429):
+                            reason = (
+                                "http_rate_limited" if status == 429 else "http_server_error"
+                            )
+                            backoff = (
+                                _RETRY_BACKOFFS[reason][attempt - 1]
+                                if attempt <= 2
+                                else None
+                            )
+                            if status == 429:
+                                # Retry HTTP 429 at most once, only with a valid Retry-After fitting budget
+                                delay = (
+                                    max(backoff, retry_after_s)
+                                    if (backoff is not None and retry_after_s is not None)
+                                    else None
+                                )
+                            else:
+                                delay = backoff
+                                if delay is not None and status == 503 and retry_after_s is not None:
+                                    delay = max(delay, retry_after_s)
+
+                            if (
+                                delay is not None
+                                and attempt < max_attempts
+                                and (deadline - time.monotonic()) > delay + 1.0
+                            ):
+                                _LOGGER.debug(
+                                    "Transient HTTP %d on %s (attempt %d/%d); retrying in %.2fs",
+                                    status,
+                                    operation,
+                                    attempt,
+                                    max_attempts,
+                                    delay,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+
+                            raise BotslabApiError(
+                                f"{operation} returned HTTP {status}",
+                                phase="http",
+                                status_code=status,
+                                safe_message="Cloud API returned an HTTP error",
+                            )
+
+                        if status >= 400:
+                            raise BotslabApiError(
+                                f"{operation} returned HTTP {status}",
+                                phase="http",
+                                status_code=status,
+                                safe_message="Cloud API returned an HTTP error",
+                            )
+
+                    try:
+                        data = await resp.json(content_type=None)
+                    except Exception as json_err:
+                        raise BotslabApiError(
+                            f"{operation} returned invalid JSON",
+                            phase="json",
+                            status_code=status if isinstance(status, int) else None,
+                            safe_message="Cloud API returned invalid JSON",
+                        ) from json_err
+
+                    if not isinstance(data, dict):
+                        raise BotslabApiError(
+                            f"{operation} returned unexpected response format",
+                            phase="response-validation",
+                            safe_message="Cloud API returned an invalid response",
+                        )
+                    return data
+
+            except BotslabApiError:
+                raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                reason, phase, os_errno = classify_transport_error(err)
+                backoff = (
+                    _RETRY_BACKOFFS[reason][attempt - 1]
+                    if (reason in _RETRY_BACKOFFS and attempt <= 2)
+                    else None
+                )
+                if (
+                    backoff is not None
+                    and attempt < max_attempts
+                    and (deadline - time.monotonic()) > backoff + 1.0
+                ):
+                    _LOGGER.debug(
+                        "Transient transport error on %s (%s, errno=%s, attempt %d/%d); retrying in %.2fs",
+                        operation,
+                        type(err).__name__,
+                        os_errno,
+                        attempt,
+                        max_attempts,
+                        backoff,
+                    )
+                    await asyncio.sleep(backoff)
+                    continue
+                raise BotslabApiError(
+                    f"{operation} failed: {err}",
+                    phase=phase,
+                    errno=os_errno,
+                    safe_message="Cloud API request failed",
+                ) from err
+
+        raise BotslabApiError(
+            f"{operation} failed after retries",
+            phase="transport",
+            safe_message="Cloud API request failed",
+        )
 
     def _sign(self) -> tuple[str, str, str]:
         """Generate timestamp, nonce, and MD5 signature for API requests."""

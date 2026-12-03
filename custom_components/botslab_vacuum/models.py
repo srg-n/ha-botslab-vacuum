@@ -285,28 +285,58 @@ class BotslabMapInfo:
     rmin: int = 0
     cmax: int = 0
     rmax: int = 0
-    scale: int = 1
+    scale: float = 1
     dock_position: tuple[float, float] | None = None
     no_go_zones: list[dict[str, Any]] = field(default_factory=list)
     clean_zones: list[dict[str, Any]] = field(default_factory=list)
     carpets: list[dict[str, Any]] = field(default_factory=list)
     map_id: str = ""
+    mirror_x: bool = False
+    flip_y: bool = True
+    image_width: int = 0
+    image_height: int = 0
+
+    def rendered_size(self) -> tuple[int, int]:
+        """Return rendered PNG (width, height) accounting for crop and 2048px cap scaling."""
+        if self.image_width > 0 and self.image_height > 0:
+            return (int(self.image_width), int(self.image_height))
+        sc = self.scale if self.scale > 0 else 1
+        if self.cmax > self.cmin or self.rmax > self.rmin:
+            cols = max(1, self.cmax - self.cmin + 1)
+            rows = max(1, self.rmax - self.rmin + 1)
+            return (max(1, round(cols * sc)), max(1, round(rows * sc)))
+        return (max(1, round(self.width * sc)), max(1, round(self.height * sc)))
 
     def robot_to_pixel(self, x_mm: float, y_mm: float) -> tuple[float, float]:
         """Convert a robot coordinate (mm) to a pixel on the rendered grid.
 
-        Robot coordinates are millimetres with Y growing north; the raster
-        grows downward, so Y is mirrored. When cropping and scaling are active,
-        coordinates are offset by the cropped origin and multiplied by scale.
+        Supports both Modern Botslab (flip_y=True, mirror_x=False) and Legacy 360
+        S6/S7 (mirror_x=True, flip_y=False), including cropped and downscaled maps.
         """
         cx = (x_mm / 1000.0 - self.x_min) / self.resolution
         cy = (y_mm / 1000.0 - self.y_min) / self.resolution
-        if self.scale > 1 and self.cmax > self.cmin:
-            return ((cx - self.cmin) * self.scale, (self.rmax - cy) * self.scale)
-        if self.scale > 1:
-            return (cx * self.scale, (self.height - 1 - cy) * self.scale)
-        py = self.height - cy
-        return (cx, py)
+        tx = (self.width - cx) if self.mirror_x else cx
+        has_crop = self.cmax > self.cmin or self.rmax > self.rmin
+
+        if has_crop:
+            crop_cols = max(1, self.cmax - self.cmin + 1)
+            crop_rows = max(1, self.rmax - self.rmin + 1)
+            img_w, img_h = self.rendered_size()
+            sx = img_w / crop_cols
+            sy = img_h / crop_rows
+            px = (tx - self.cmin) * sx
+            py = (self.rmax - cy) * sy if self.flip_y else (cy - self.rmin) * sy
+            return (px, py)
+
+        img_w, img_h = self.rendered_size()
+        sx = img_w / max(1, self.width)
+        sy = img_h / max(1, self.height)
+        px = tx * sx
+        if self.flip_y:
+            if self.scale > 1:
+                return (px, (self.height - 1 - cy) * sy)
+            return (px, (self.height - cy) * sy)
+        return (px, cy * sy)
 
     def polygon_to_pixels(
         self, outline: tuple[tuple[int, int], ...]
@@ -320,11 +350,16 @@ class BotslabMapInfo:
         Three corners are enough for the standard affine transform used by
         Lovelace map cards to map taps back to robot coordinates.
         """
-        if self.scale > 1 and (self.cmax > self.cmin or self.rmax > self.rmin):
+        has_crop = self.cmax > self.cmin or self.rmax > self.rmin
+        if has_crop or self.scale != 1 or self.mirror_x or not self.flip_y:
+            span_x_mm = max(1000.0, self.width * self.resolution * 1000.0)
+            span_y_mm = max(1000.0, self.height * self.resolution * 1000.0)
+            origin_x = self.x_min * 1000.0
+            origin_y = self.y_min * 1000.0
             pts = [
-                (self.x_min * 1000.0, self.y_min * 1000.0),
-                (self.x_min * 1000.0 + 1000.0, self.y_min * 1000.0),
-                (self.x_min * 1000.0, self.y_min * 1000.0 + 1000.0),
+                (origin_x, origin_y),
+                (origin_x + span_x_mm, origin_y),
+                (origin_x, origin_y + span_y_mm),
             ]
             out = []
             for vx, vy in pts:
@@ -339,6 +374,7 @@ class BotslabMapInfo:
         bottom_mm = (self.y_min + self.height * self.resolution) * 1000
         top_mm = self.y_min * 1000
         right_mm = (self.x_min + self.width * self.resolution) * 1000
+        img_w, img_h = self.rendered_size()
         return [
             {
                 "vacuum": {"x": round(left_mm), "y": round(bottom_mm)},
@@ -346,11 +382,11 @@ class BotslabMapInfo:
             },
             {
                 "vacuum": {"x": round(right_mm), "y": round(bottom_mm)},
-                "map": {"x": self.width * self.scale, "y": 0},
+                "map": {"x": img_w, "y": 0},
             },
             {
                 "vacuum": {"x": round(left_mm), "y": round(top_mm)},
-                "map": {"x": 0, "y": self.height * self.scale},
+                "map": {"x": 0, "y": img_h},
             },
         ]
 

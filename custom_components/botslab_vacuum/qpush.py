@@ -426,12 +426,25 @@ def decode_china_push(
             except Exception:
                 pass
 
-        status = (
-            body.get("data")
-            if isinstance(body, dict) and body.get("data") is not None
-            else body
-        )
+        inner = body.get("data") if isinstance(body, dict) else None
+        if isinstance(inner, str) and inner.strip().startswith("{"):
+            try:
+                inner = json.loads(inner)
+            except Exception:
+                pass
+
+        if isinstance(inner, dict):
+            status = dict(inner)
+            if isinstance(body, dict) and body.get("pushDataUrl") and "pushDataUrl" not in status:
+                status["pushDataUrl"] = body["pushDataUrl"]
+        elif isinstance(body, dict):
+            status = dict(body)
+        else:
+            status = None
+
         if isinstance(status, dict):
+            if frame.get("pushDataUrl") and "pushDataUrl" not in status:
+                status["pushDataUrl"] = frame["pushDataUrl"]
             info_type = str(
                 status.get("infoType")
                 or (body.get("infoType") if isinstance(body, dict) else None)

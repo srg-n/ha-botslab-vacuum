@@ -91,6 +91,8 @@ LEGACY_360_ROOM_UA: Final = "okhttp/4.10.0"
 COOKIE_Q_360: Final = "u=&t=1;t=&v=2.0&a=1"
 
 INFO_360_STATUS: Final = "20001"
+INFO_360_MAP_INFO: Final = "20002"
+INFO_360_COMPOSITE: Final = "30000"
 INFO_360_NETWORK_INFO: Final = "21019"
 INFO_360_START: Final = "21005"
 INFO_360_RETURN: Final = "21012"
@@ -100,6 +102,21 @@ INFO_360_FAN_SPEED: Final = "21022"
 INFO_360_SETTINGS: Final = "21024"
 INFO_360_CONSUMABLES: Final = "21015"
 INFO_360_RESET_CONSUMABLE: Final = "21016"
+
+INFO_360_LOAD_DATA: Final[dict[str, object]] = {
+    "cmds": [
+        {"infoType": "20001", "data": {}},
+        {"infoType": "21014", "data": {}},
+        {
+            "infoType": "21011",
+            "data": {"startPos": 0, "userId": 0, "mask": 0},
+        },
+    ],
+    "mainCmds": [],
+}
+
+MAP_MAX_CELLS: Final = 1_000_000
+MAP_MAX_SIDE_PX: Final = 2048
 
 AUTH_EXPIRED_ERRNOS_360: Final = (102, 103, 401, 403, -2, 10001, 10002)
 AUTH_EXPIRED_CODES: Final = (100003, 102008, 102003, 1015, 1002, 1003, 401)

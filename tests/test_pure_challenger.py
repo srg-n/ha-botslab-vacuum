@@ -309,13 +309,15 @@ async def test_r2_start_and_stop_sync_map_to_oss_contracts():
     await api.stop_map_sync("SN_TEST", "PK_TEST")
     api.invoke_sync.assert_called_once_with("SN_TEST", "PK_TEST", "StopSyncMapPkgToOss", {})
 
-    # 6. Legacy 360 isolation: no calls made, returns empty dict
+    # 6. Legacy 360 isolation: OSS sync methods are no-ops, start_map_sync routes to legacy 360
     api_legacy = BotslabVacuumApi(session, "cn", "m2", "q", "t")
     api_legacy.invoke_async = AsyncMock()
     api_legacy.invoke_sync = AsyncMock()
+    api_legacy._legacy_client.start_map_sync = AsyncMock(return_value={"errno": 0})
     assert await api_legacy.start_sync_map_to_oss("SN_LEG", "PK_LEG") == {}
     assert await api_legacy.stop_sync_map_to_oss("SN_LEG", "PK_LEG") == {}
-    assert await api_legacy.start_map_sync("SN_LEG", "PK_LEG") == {}
+    assert await api_legacy.start_map_sync("SN_LEG", "PK_LEG") == {"errno": 0}
+    api_legacy._legacy_client.start_map_sync.assert_called_once_with("SN_LEG", "PK_LEG", 60)
     assert await api_legacy.stop_map_sync("SN_LEG", "PK_LEG") == {}
     api_legacy.invoke_async.assert_not_called()
     api_legacy.invoke_sync.assert_not_called()

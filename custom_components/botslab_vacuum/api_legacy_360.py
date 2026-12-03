@@ -1,10 +1,12 @@
 """Isolated & frozen Legacy Qihoo 360 cloud backend client (S6, S7, S7 Pro, X90, X95)."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
 import time
+import urllib.parse
 import uuid
 from typing import Any
 import aiohttp
@@ -24,9 +26,12 @@ from .const import (
     EP_360_RECORD_LIST,
     EP_360_SET_AREA_AND_CLEANING,
     FAN_SPEEDS_HA_TO_360,
+    INFO_360_COMPOSITE,
     INFO_360_CONSUMABLES,
     INFO_360_FAN_SPEED,
+    INFO_360_LOAD_DATA,
     INFO_360_LOCATE,
+    INFO_360_MAP_INFO,
     INFO_360_PAUSE,
     INFO_360_RESET_CONSUMABLE,
     INFO_360_RETURN,
@@ -46,6 +51,19 @@ from .exceptions import BotslabCommandError
 from .quc_login import BotslabApiError, BotslabAuthError
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _as_json_dict(value: Any) -> dict[str, Any] | None:
+    """Coerce a dict or JSON-encoded dict string into a dict."""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped.startswith("{"):
+            return None
+        try:
+            value = json.loads(stripped)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
 class BotslabLegacy360Client(BotslabBaseApiClient):
@@ -90,10 +108,16 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         errmsg = result.get("errmsg") or result.get("msg") or "unknown error"
         if errno in AUTH_EXPIRED_ERRNOS_360:
             raise BotslabAuthError(
-                f"Legacy 360 {label}: session expired or invalid (errno {errno}): {errmsg}"
+                f"Legacy 360 {label}: session expired or invalid (errno {errno}): {errmsg}",
+                phase="authentication",
+                response_errno=errno,
+                safe_message="Smart Home session has expired",
             )
         raise BotslabCommandError(
-            f"Legacy 360 {label}: rejected (errno {errno}): {errmsg}"
+            f"Legacy 360 {label}: rejected (errno {errno}): {errmsg}",
+            phase="api",
+            response_errno=errno,
+            safe_message="Smart Home API rejected request",
         )
 
     async def _legacy_360_login(self) -> dict[str, Any]:
@@ -122,23 +146,24 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
             "Content-Type": "application/x-www-form-urlencoded",
             "Accept": "*/*",
         }
-        try:
-            async with self.session.post(
-                url,
-                data=body,
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                data = await resp.json(content_type=None)
-        except Exception as err:
-            raise BotslabApiError(f"Legacy 360 login failed: {err}") from err
+        data = await self._request_json_with_retry(
+            "post",
+            url,
+            operation="Legacy 360 login",
+            data=body,
+            headers=headers,
+        )
 
         self.target._check_360_errno(data, "login")
 
         res = data.get("data") or {}
         sid = res.get("sid")
         if not sid:
-            raise BotslabAuthError("Legacy 360 login response missing sid")
+            raise BotslabAuthError(
+                "Legacy 360 login response missing sid",
+                phase="authentication",
+                safe_message="Smart Home login response is missing sid",
+            )
 
         self.sid = sid
         self.push_key = res.get("pushKey")
@@ -164,16 +189,14 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
             "lang": "en_US",
             "taskid": str(uuid.uuid4()),
         }
-        try:
-            async with self.session.post(
-                url,
-                data=body,
-                headers=self._headers("application/x-www-form-urlencoded"),
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                data = await resp.json(content_type=None)
-        except Exception as err:
-            raise BotslabApiError(f"Legacy 360 get_devices failed: {err}") from err
+        data = await self._request_json_with_retry(
+            "post",
+            url,
+            operation="Legacy 360 get_devices",
+            is_status_poll=True,
+            data=body,
+            headers=self._headers("application/x-www-form-urlencoded"),
+        )
 
         self.target._check_360_errno(data, "GetList")
 
@@ -238,19 +261,110 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
             "sn": sn,
             "taskid": str(uuid.uuid4()),
         }
-        try:
-            async with self.session.post(
-                url,
-                data=body,
-                headers=self._headers("application/x-www-form-urlencoded"),
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                res = await resp.json(content_type=None)
-        except Exception as err:
-            raise BotslabApiError(f"Legacy 360 cmd {info_type} network failed: {err}") from err
+        res = await self._request_json_with_retry(
+            "post",
+            url,
+            operation=f"Legacy 360 cmd {info_type}",
+            is_status_poll=str(info_type) == INFO_360_STATUS,
+            data=body,
+            headers=self._headers("application/x-www-form-urlencoded"),
+        )
 
         self.target._check_360_errno(res, f"cmd/{info_type}")
         return res
+
+    async def resolve_legacy_map_push(
+        self, protocol: Any, *, depth: int = 0
+    ) -> dict[str, Any] | None:
+        """Unwrap Legacy 360 MapInfo from 20002, composite 30000 cmds, or pushDataUrl."""
+        if depth > 4:
+            return None
+        doc = _as_json_dict(protocol)
+        if not doc:
+            return None
+
+        push_url = doc.get("pushDataUrl")
+        if isinstance(push_url, str) and push_url.strip():
+            parsed = urllib.parse.urlsplit(push_url.strip())
+            if parsed.scheme in {"http", "https"} and parsed.netloc:
+                try:
+                    downloaded = await self._request_json_with_retry(
+                        "get",
+                        push_url.strip(),
+                        operation="Legacy 360 map push download",
+                        total_timeout=15.0,
+                    )
+                    return await self.resolve_legacy_map_push(downloaded, depth=depth + 1)
+                except Exception as err:
+                    _LOGGER.debug("Legacy 360 pushDataUrl download failed: %s", err)
+                    return None
+            return None
+
+        info_type = str(doc.get("infoType") or "")
+        if info_type == INFO_360_MAP_INFO:
+            inner = _as_json_dict(doc.get("data"))
+            if inner and inner.get("width") and inner.get("height") and inner.get("map"):
+                return inner
+            if doc.get("width") and doc.get("height") and doc.get("map"):
+                return doc
+            return None
+
+        if info_type == INFO_360_COMPOSITE or "cmds" in doc:
+            composite = _as_json_dict(doc.get("data")) or doc
+            cmds = composite.get("cmds")
+            if isinstance(cmds, list):
+                for cmd in cmds:
+                    found = await self.resolve_legacy_map_push(cmd, depth=depth + 1)
+                    if found is not None:
+                        return found
+
+        if doc.get("width") and doc.get("height") and doc.get("map"):
+            return doc
+
+        if "data" in doc and doc["data"] is not doc:
+            return await self.resolve_legacy_map_push(doc["data"], depth=depth + 1)
+        return None
+
+    async def request_legacy_live_map(
+        self, sn: str, *, wait_timeout: float = 3.0
+    ) -> dict[str, Any] | None:
+        """Trigger infoType 30000 LOAD_DATA and wait briefly for a live 20002 MapInfo push."""
+        ev = self._legacy_map_events.get(sn)
+        if ev is None:
+            ev = asyncio.Event()
+            self._legacy_map_events[sn] = ev
+        else:
+            ev.clear()
+
+        try:
+            res = await self.target.send_legacy_360_cmd(
+                sn, INFO_360_COMPOSITE, INFO_360_LOAD_DATA
+            )
+            inline = await self.resolve_legacy_map_push(res)
+            if inline is not None:
+                self._legacy_live_maps[sn] = dict(inline)
+                ev.set()
+                return self._legacy_live_maps[sn]
+        except BotslabAuthError:
+            raise
+        except Exception as err:
+            _LOGGER.debug("Legacy 360 live map request (30000) failed for %s: %s", sn, err)
+            return self._legacy_live_maps.get(sn)
+
+        if wait_timeout > 0:
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=wait_timeout)
+            except asyncio.TimeoutError:
+                pass
+        return self._legacy_live_maps.get(sn)
+
+    async def start_map_sync(
+        self, sn: str, product_key: str = "", duration: int = 60
+    ) -> dict[str, Any]:
+        """Trigger a fresh live MapInfo push on legacy 360 via infoType 30000 LOAD_DATA."""
+        return await self.target.send_legacy_360_cmd(
+            sn, INFO_360_COMPOSITE, INFO_360_LOAD_DATA
+        )
 
     async def get_latest_clean_record(self, sn: str) -> dict[str, Any] | None:
         """Fetch latest clean record map and metrics from legacy 360 cloud."""
@@ -265,16 +379,13 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
                 "lang": "de_DE",
                 **payload,
             }
-            try:
-                async with self.session.post(
-                    url,
-                    headers=self._headers("application/x-www-form-urlencoded"),
-                    data=body,
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                ) as resp:
-                    result = await resp.json(content_type=None)
-            except Exception as err:
-                raise BotslabApiError(f"Legacy 360 record error ({path}): {err}") from err
+            result = await self._request_json_with_retry(
+                "post",
+                url,
+                operation=f"Legacy 360 record ({path})",
+                data=body,
+                headers=self._headers("application/x-www-form-urlencoded"),
+            )
             self.target._check_360_errno(result, path)
             return result.get("data") or {}
 
@@ -289,6 +400,8 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
                 rec = record.get("record") or record
                 if rec.get("map") and rec.get("width") and rec.get("height"):
                     return rec
+        except BotslabAuthError:
+            raise
         except Exception as err:
             _LOGGER.debug("Legacy 360 latest clean record fetch failed: %s", err)
         return None
@@ -594,8 +707,12 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         if fan_speed:
             await self.target.set_fan_speed(sn, "", fan_speed)
 
-        record = await self.target.get_latest_clean_record(sn)
-        map_id = int(record.get("mapId", 1)) if record else 1
+        live_map = self._legacy_live_maps.get(sn)
+        if isinstance(live_map, dict) and live_map.get("mapId") is not None:
+            map_id = int(live_map["mapId"])
+        else:
+            record = await self.target.get_latest_clean_record(sn)
+            map_id = int(record.get("mapId", 1)) if record else 1
 
         areas = []
         for i, z in enumerate(zones):

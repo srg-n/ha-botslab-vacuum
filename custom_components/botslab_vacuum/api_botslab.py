@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import sys
 import time
 import urllib.parse
@@ -61,7 +62,12 @@ from .const import (
 )
 from .exceptions import BotslabCommandError
 from .map_util import (
+    MAX_MAP_SIDE_PX,
+    PIXEL_ENCODING_LEGACY_360,
+    PIXEL_ENCODING_MODERN,
+    decode_lz4_map_grid,
     decompress_lz4_block,
+    normalize_base64,
     render_map_advanced,
 )
 from .models import BotslabMapInfo, BotslabRoom
@@ -387,14 +393,22 @@ def _sync_decompress_and_render_map(
     carpets: list[Any],
     scale: int = 4,
     allow_outline_fallback: bool = False,
-) -> tuple[bytes, tuple[int, int, int, int, int]]:
+    pixel_encoding: str = PIXEL_ENCODING_MODERN,
+    mirror_x: bool = False,
+    flip_y: bool = True,
+    lz4_len: int | None = None,
+    max_side_px: int = MAX_MAP_SIDE_PX,
+) -> tuple[bytes, tuple[int, int, int, int, int | float]]:
     """Decode and render a map, using same-frame room outlines if supported."""
     pixel_count = width * height
     try:
-        compressed = base64.b64decode(map_b64)
-        pixels = _get_lz4_decompressor()(compressed, pixel_count)
-        if len(pixels) != pixel_count:
-            raise ValueError(f"decompressed size {len(pixels)} != expected {pixel_count}")
+        pixels = decode_lz4_map_grid(
+            map_b64,
+            width,
+            height,
+            lz4_len=lz4_len,
+            decompressor=_get_lz4_decompressor(),
+        )
     except ValueError as err:
         if not (
             allow_outline_fallback
@@ -405,26 +419,34 @@ def _sync_decompress_and_render_map(
         ):
             raise
         _LOGGER.debug("Rendering room outlines without the map raster: %s", err)
-        # Unknown cells are transparent. The renderer draws the rooms and
-        # their boundaries in the coordinate system of this same frame.
-        pixels = bytes([255]) * pixel_count
+        # Unknown cells are transparent (127 on Legacy 360, 255 on Modern Botslab).
+        unknown_byte = 127 if pixel_encoding == PIXEL_ENCODING_LEGACY_360 else 255
+        pixels = bytes([unknown_byte]) * pixel_count
     render_fn = _get_map_renderer()
-    return render_fn(
-        width=width,
-        height=height,
-        pixels=pixels,
-        resolution=resolution,
-        x_min=x_min,
-        y_min=y_min,
-        rooms=rooms,
-        no_go_zones=no_go_zones,
-        clean_zones=clean_zones,
-        dock_pos=dock_pos,
-        robot_pose=robot_pose,
-        cleaning_path=cleaning_path,
-        carpets=carpets,
-        scale=scale,
-    )
+    render_kwargs: dict[str, Any] = {
+        "width": width,
+        "height": height,
+        "pixels": pixels,
+        "resolution": resolution,
+        "x_min": x_min,
+        "y_min": y_min,
+        "rooms": rooms,
+        "no_go_zones": no_go_zones,
+        "clean_zones": clean_zones,
+        "dock_pos": dock_pos,
+        "robot_pose": robot_pose,
+        "cleaning_path": cleaning_path,
+        "carpets": carpets,
+        "scale": scale,
+    }
+    if render_fn is render_map_advanced:
+        render_kwargs.update(
+            pixel_encoding=pixel_encoding,
+            mirror_x=mirror_x,
+            flip_y=flip_y,
+            max_side_px=max_side_px,
+        )
+    return render_fn(**render_kwargs)
 
 
 class BotslabModernClient(BotslabBaseApiClient):
@@ -437,17 +459,14 @@ class BotslabModernClient(BotslabBaseApiClient):
         params = self._base_query(ts, nonce, sig)
         headers = self._headers("application/x-www-form-urlencoded")
 
-        try:
-            async with self.session.post(
-                url,
-                params=params,
-                headers=headers,
-                data={"m2": self.m2},
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                data = await resp.json(content_type=None)
-        except Exception as err:
-            raise BotslabApiError(f"app_login network failed: {err}") from err
+        data = await self._request_json_with_retry(
+            "post",
+            url,
+            operation="app_login",
+            params=params,
+            headers=headers,
+            data={"m2": self.m2},
+        )
 
         code = data.get("code")
         try:
@@ -501,16 +520,14 @@ class BotslabModernClient(BotslabBaseApiClient):
             ts, nonce, sig = self._sign()
             params = self._base_query(ts, nonce, sig)
 
-            try:
-                async with self.session.get(
-                    url,
-                    params=params,
-                    headers=self._headers(),
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                ) as resp:
-                    data = await resp.json(content_type=None)
-            except Exception as err:
-                raise BotslabApiError(f"get_devices failed: {err}") from err
+            data = await self._request_json_with_retry(
+                "get",
+                url,
+                operation="get_devices",
+                is_status_poll=True,
+                params=params,
+                headers=self._headers(),
+            )
 
             code = data.get("code")
             if code in AUTH_EXPIRED_CODES:
@@ -559,16 +576,14 @@ class BotslabModernClient(BotslabBaseApiClient):
             params = self._base_query(ts, nonce, sig)
             params.update({"product_key": product_key, "device_name": sn, "extend": "1"})
 
-            try:
-                async with self.session.get(
-                    url,
-                    params=params,
-                    headers=self._headers(),
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                ) as resp:
-                    data = await resp.json(content_type=None)
-            except Exception as err:
-                raise BotslabApiError(f"get_property failed: {err}") from err
+            data = await self._request_json_with_retry(
+                "get",
+                url,
+                operation="get_property",
+                is_status_poll=True,
+                params=params,
+                headers=self._headers(),
+            )
 
             code = data.get("code")
             if code in AUTH_EXPIRED_CODES:
@@ -614,16 +629,14 @@ class BotslabModernClient(BotslabBaseApiClient):
         params = self._base_query(ts, nonce, sig)
         params.update({"product_key": product_key, "device_name": sn})
 
-        try:
-            async with self.session.get(
-                url,
-                params=params,
-                headers=self._headers(),
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                data = await resp.json(content_type=None)
-        except Exception as err:
-            raise BotslabApiError(f"get_desired_property fallback failed: {err}") from err
+        data = await self._request_json_with_retry(
+            "get",
+            url,
+            operation="get_desired_property fallback",
+            is_status_poll=True,
+            params=params,
+            headers=self._headers(),
+        )
 
         inner = data.get("data") or data.get("result") or {}
         signs = inner.get("s3_signs") or {}
@@ -826,6 +839,10 @@ class BotslabModernClient(BotslabBaseApiClient):
             live_map = self._legacy_live_maps.get(sn)
             if live_map and usable(live_map):
                 return live_map, props
+            if hasattr(self, "request_legacy_live_map"):
+                live_map = await self.request_legacy_live_map(sn, wait_timeout=3.0)
+                if live_map and usable(live_map):
+                    return live_map, props
             record = await self.get_latest_clean_record(sn)
             return (record if record and usable(record) else None), props
 
@@ -984,7 +1001,7 @@ class BotslabModernClient(BotslabBaseApiClient):
             rid = str(entry.get("id", ""))
             raw_name = str(entry.get("name", ""))
             try:
-                name = base64.b64decode(raw_name).decode("utf-8").strip()
+                name = base64.b64decode(normalize_base64(raw_name)).decode("utf-8").strip()
             except Exception:
                 name = raw_name
             if not name:
@@ -1029,11 +1046,18 @@ class BotslabModernClient(BotslabBaseApiClient):
             x_min = y_min = 0.0
 
         dock = map_json.get("chargeHandlePos") or map_json.get("charge_pos") or map_json.get("dock_pos")
-        dock_pos = (
-            (float(dock[0]), float(dock[1]))
-            if isinstance(dock, (list, tuple)) and len(dock) >= 2
-            else None
-        )
+        dock_pos: tuple[float, float] | None = None
+        if isinstance(dock, (list, tuple)) and len(dock) >= 2:
+            d0, d1 = dock[0], dock[1]
+            if (
+                not isinstance(d0, bool)
+                and not isinstance(d1, bool)
+                and isinstance(d0, (int, float))
+                and isinstance(d1, (int, float))
+                and math.isfinite(float(d0))
+                and math.isfinite(float(d1))
+            ):
+                dock_pos = (float(d0), float(d1))
         raw_area = map_json.get("area") or map_json.get("zones") or []
         no_go = []
         for a in raw_area:
@@ -1074,6 +1098,8 @@ class BotslabModernClient(BotslabBaseApiClient):
             clean_zones=clean_zones,
             carpets=carpets if isinstance(carpets, list) else [],
             map_id=doc_map_id,
+            mirror_x=bool(self.is_legacy_360),
+            flip_y=not bool(self.is_legacy_360),
         )
 
     async def fetch_rooms(self, sn: str, product_key: str) -> list[BotslabRoom]:
@@ -1210,45 +1236,49 @@ class BotslabModernClient(BotslabBaseApiClient):
             dock_val = map_info.dock_position if map_info else None
             carpets_val = map_info.carpets if map_info else []
 
+            pixel_encoding = (
+                PIXEL_ENCODING_LEGACY_360 if self.is_legacy_360 else PIXEL_ENCODING_MODERN
+            )
+            mirror_x = bool(self.is_legacy_360)
+            flip_y = not bool(self.is_legacy_360)
+            raw_lz4_len = map_json.get("lz4_len")
+            lz4_len_val = (
+                raw_lz4_len
+                if isinstance(raw_lz4_len, int) and not isinstance(raw_lz4_len, bool)
+                else None
+            )
+
+            render_args = (
+                map_json["map"],
+                width,
+                height,
+                res_val,
+                xmin_val,
+                ymin_val,
+                rooms_val,
+                nogo_val,
+                active_clean_zones,
+                dock_val,
+                robot_pose,
+                cleaning_path,
+                carpets_val,
+                4,
+                self.is_legacy_360,
+                pixel_encoding,
+                mirror_x,
+                flip_y,
+                lz4_len_val,
+                MAX_MAP_SIDE_PX,
+            )
+
             if getattr(self, "hass", None) is not None:
                 png_bytes, geom = await self.hass.async_add_executor_job(
-                    _sync_decompress_and_render_map,
-                    map_json["map"],
-                    width,
-                    height,
-                    res_val,
-                    xmin_val,
-                    ymin_val,
-                    rooms_val,
-                    nogo_val,
-                    active_clean_zones,
-                    dock_val,
-                    robot_pose,
-                    cleaning_path,
-                    carpets_val,
-                    4,
-                    self.is_legacy_360,
+                    _sync_decompress_and_render_map, *render_args
                 )
             else:
                 loop = asyncio.get_running_loop()
                 png_bytes, geom = await loop.run_in_executor(
-                    None,
-                    _sync_decompress_and_render_map,
-                    map_json["map"],
-                    width,
-                    height,
-                    res_val,
-                    xmin_val,
-                    ymin_val,
-                    rooms_val,
-                    nogo_val,
-                    active_clean_zones,
-                    dock_val,
-                    robot_pose,
-                    cleaning_path,
-                    carpets_val,
-                    4,
-                    self.is_legacy_360,
+                    None, _sync_decompress_and_render_map, *render_args
                 )
             if map_info:
                 map_info.cmin = geom[0]
@@ -1256,6 +1286,9 @@ class BotslabModernClient(BotslabBaseApiClient):
                 map_info.rmin = geom[2]
                 map_info.rmax = geom[3]
                 map_info.scale = geom[4]
+                map_info.mirror_x = mirror_x
+                map_info.flip_y = flip_y
+                map_info.image_width, map_info.image_height = map_info.rendered_size()
 
             self._cached_map_info[sn] = map_info
             if map_info and map_info.rooms:

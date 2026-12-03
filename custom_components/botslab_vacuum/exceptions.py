@@ -11,11 +11,49 @@ class BotslabError(HomeAssistantError):
 
     translation_domain = DOMAIN
 
+    def __init__(
+        self,
+        *args: object,
+        phase: str | None = None,
+        status_code: int | None = None,
+        errno: int | None = None,
+        response_errno: int | None = None,
+        error_code: int | None = None,
+        safe_message: str | None = None,
+    ) -> None:
+        super().__init__(*args)
+        self.phase = phase
+        self.status_code = status_code
+        self.errno = errno
+        self.response_errno = response_errno
+        self.error_code = error_code
+        self.safe_message = safe_message
+
 
 class BotslabAuthError(BotslabError):
     """Exception raised when authentication fails."""
 
     translation_key = "invalid_auth"
+
+    def __init__(
+        self,
+        *args: object,
+        phase: str | None = "authentication",
+        status_code: int | None = None,
+        errno: int | None = None,
+        response_errno: int | None = None,
+        error_code: int | None = None,
+        safe_message: str | None = None,
+    ) -> None:
+        super().__init__(
+            *args,
+            phase=phase,
+            status_code=status_code,
+            errno=errno,
+            response_errno=response_errno,
+            error_code=error_code,
+            safe_message=safe_message,
+        )
 
 
 class BotslabCaptchaRequired(BotslabAuthError):
@@ -29,7 +67,7 @@ class BotslabCaptchaRequired(BotslabAuthError):
         sc: str = "",
         captcha_type: str = "graph",
     ) -> None:
-        super().__init__(message)
+        super().__init__(message, phase="captcha", safe_message="Graphic captcha required")
         self.sc = sc
         self.captcha_type = captcha_type
 

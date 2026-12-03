@@ -96,15 +96,7 @@ class BotslabMapCamera(BotslabVacuumEntity, Camera):
         info = self._map_info
         if info is None:
             return {}
-        sc = info.scale if info.scale > 0 else 4
-        cmin, cmax = info.cmin, info.cmax
-        rmin, rmax = info.rmin, info.rmax
-        if cmax > cmin and rmax > rmin:
-            img_w = (cmax - cmin + 1) * sc
-            img_h = (rmax - rmin + 1) * sc
-        else:
-            img_w = info.width * sc
-            img_h = info.height * sc
+        img_w, img_h = info.rendered_size()
         attrs = {
             "calibration_points": info.calibration_points(),
             "rooms": info.room_attributes(),
@@ -165,7 +157,7 @@ class BotslabMapCamera(BotslabVacuumEntity, Camera):
         if info.clean_zones and ws in ("3", "cleaninzones"):
             attrs["clean_zones"] = info.clean_zones
             attrs["zones"] = info.clean_zones
-        if info.scale > 1:
+        if info.scale != 1 or info.cmax > info.cmin or info.rmax > info.rmin:
             attrs["crop"] = {
                 "cmin": info.cmin,
                 "cmax": info.cmax,
@@ -184,6 +176,8 @@ class BotslabMapCamera(BotslabVacuumEntity, Camera):
             return None
         if device.map_image_bytes:
             return device.map_image_bytes
+        if getattr(self.coordinator, "_auth_failed", False):
+            return None
 
         # The coordinator only fetches maps for active robots or on first
         # sight. Ask for it directly so a docked robot still shows its map.

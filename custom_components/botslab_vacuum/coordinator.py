@@ -67,6 +67,83 @@ from .qpush import BotslabChinaQPush, BotslabQPush
 from .quc_login import BotslabAuthError, async_login
 
 _LOGGER = logging.getLogger(__name__)
+_DIAGNOSTIC_LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.diagnostics")
+
+# Fixed allowlist of non-sensitive diagnostic messages; arbitrary exception text
+# (which can include request URLs, cookies, tokens, or raw response bodies) is
+# always redacted by _log_api_error.
+_SAFE_DIAGNOSTIC_MESSAGES: frozenset[str] = frozenset(
+    {
+        "Robot status request deferred by Retry-After",
+        "Request exceeded its total time budget",
+        "Cloud API returned an HTTP error",
+        "Cloud API returned invalid JSON",
+        "Cloud API returned an invalid response",
+        "Cloud API request failed",
+        "Smart Home session has expired",
+        "Smart Home API rejected request",
+        "Smart Home login response is missing sid",
+        "Graphic captcha required",
+    }
+)
+
+_SAFE_DIAGNOSTIC_PHASES: frozenset[str] = frozenset(
+    {
+        "api",
+        "authentication",
+        "http",
+        "http-cooldown",
+        "transport",
+        "json",
+        "protocol",
+        "response-validation",
+        "timeout",
+        "decryption",
+        "quc-login",
+        "captcha",
+    }
+)
+
+
+def _log_api_error(stage: str, error: BaseException) -> None:
+    """Log structured failure metadata without leaking URLs, tokens, or response bodies."""
+    if not _DIAGNOSTIC_LOGGER.isEnabledFor(logging.DEBUG):
+        return
+    raw_safe = getattr(error, "safe_message", None)
+    if not isinstance(raw_safe, str) and len(error.args) == 1 and isinstance(error.args[0], str):
+        raw_safe = error.args[0]
+    safe_message = raw_safe if raw_safe in _SAFE_DIAGNOSTIC_MESSAGES else "[redacted]"
+
+    raw_phase = getattr(error, "phase", None)
+    safe_phase = raw_phase if isinstance(raw_phase, str) and raw_phase in _SAFE_DIAGNOSTIC_PHASES else "unknown"
+
+    codes = [
+        val if type(val) is int else None
+        for val in (
+            getattr(error, "status_code", None),
+            getattr(error, "errno", None),
+            getattr(error, "response_errno", None),
+            getattr(error, "error_code", None),
+        )
+    ]
+
+    chain: list[str] = []
+    seen: set[int] = set()
+    cur: BaseException | None = error
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(type(cur).__name__)
+        cur = cur.__cause__ or (None if cur.__suppress_context__ else cur.__context__)
+
+    _DIAGNOSTIC_LOGGER.debug(
+        "Botslab %s failed: phase=%s status_code=%s errno=%s response_errno=%s "
+        "error_code=%s message=%s exception_chain=%s",
+        stage,
+        safe_phase,
+        *codes,
+        safe_message,
+        " -> ".join(chain),
+    )
 
 # After a map-area write acknowledged by the robot, keep the local zone list for this
 # long before trusting the (possibly still stale) cloud map document again.
@@ -545,6 +622,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         # not be overwritten by an older cloud map document.
         self._pending_area_writes: dict[str, float] = {}
         self._active_room_order: dict[str, list[int]] = {}
+        self._auth_failed: bool = False
 
     def set_active_room_order(self, sn: str, room_ids: list[str | int]) -> None:
         """Record the dispatched room-cleaning sequence so UI overlays stay in sync."""
@@ -570,7 +648,10 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         return self._map_version.get(sn, 0)
 
     def _handle_auth_failure_issue(self, err: Exception) -> None:
-        """Create reauth repair issue in Home Assistant."""
+        """Stop background map/watch retries and create a reauth repair issue."""
+        self._auth_failed = True
+        self._cancel_background_watches()
+        _log_api_error("auth", err)
         async_create_issue(
             self.hass,
             DOMAIN,
@@ -583,6 +664,14 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             data={"entry_id": self.entry.entry_id},
         )
 
+    def _cancel_background_watches(self) -> None:
+        """Cancel any active burst-poll or map-watch background tasks."""
+        tasks = list(self._burst_poll_tasks.values())
+        self._burst_poll_tasks.clear()
+        for task in tasks:
+            if task and not task.done():
+                task.cancel()
+
     async def ensure_valid_session(self, force_refresh: bool = False) -> None:
         """Ensure API has a valid session id and push alias, re-authenticating if necessary."""
         if not force_refresh and self.api.sid and self.api.push_alias:
@@ -593,6 +682,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             try:
                 _LOGGER.debug("Obtaining session sid using existing Q/T tokens...")
                 await self.api.app_login()
+                self._auth_failed = False
                 async_delete_issue(self.hass, DOMAIN, f"reauth_required_{self.entry.entry_id}")
                 if self.api.sid and self.api.push_alias:
                     return
@@ -626,6 +716,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             raise BotslabAuthError("No valid session tokens or credentials available")
 
         await self.api.app_login()
+        self._auth_failed = False
         async_delete_issue(self.hass, DOMAIN, f"reauth_required_{self.entry.entry_id}")
 
     async def _async_update_data(self) -> dict[str, BotslabVacuumDevice]:
@@ -636,6 +727,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             self._handle_auth_failure_issue(err)
             raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
         except Exception as err:
+            _log_api_error("session", err)
             raise UpdateFailed(f"Session setup failed: {err}") from err
 
         try:
@@ -650,9 +742,11 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 self._handle_auth_failure_issue(reauth_err)
                 raise ConfigEntryAuthFailed(f"Authentication failed after re-login: {reauth_err}") from reauth_err
         except Exception as err:
+            _log_api_error("update", err)
             raise UpdateFailed(f"Error fetching device list: {err}") from err
 
-        # Clear reauth issue on successful authentication
+        # Clear auth failure state & reauth issue on successful authentication
+        self._auth_failed = False
         async_delete_issue(self.hass, DOMAIN, f"reauth_required_{self.entry.entry_id}")
 
         device_map: dict[str, BotslabVacuumDevice] = {}
@@ -1419,10 +1513,18 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 or any(k in status_data for k in ("filter", "main_brush", "side_brush", "sensor"))
             ) and not any(k in status_data for k in ("mode", "workMode", "elec", "elecReal", "cleanTime"))
 
-            if info_type == "20002":
-                # Legacy map frames are independent of telemetry (20001).
-                if all(status_data.get(key) for key in ("map", "width", "height")):
-                    self.api._legacy_live_maps[sn] = dict(status_data)
+            if info_type in ("20002", "30000") or "pushDataUrl" in status_data:
+                # Legacy map frames can arrive directly as 20002, inside 30000 cmds, or via pushDataUrl.
+                resolved_map: dict[str, Any] | None = None
+                if hasattr(self.api, "resolve_legacy_map_push"):
+                    resolved_map = await self.api.resolve_legacy_map_push(status_data)
+                elif all(status_data.get(key) for key in ("map", "width", "height")):
+                    resolved_map = dict(status_data)
+                if resolved_map and all(resolved_map.get(key) for key in ("map", "width", "height")):
+                    self.api._legacy_live_maps[sn] = dict(resolved_map)
+                    map_events = getattr(self.api, "_legacy_map_events", None)
+                    if isinstance(map_events, dict) and sn in map_events:
+                        map_events[sn].set()
                     _LOGGER.debug("Legacy 360 map frame cached for %s", sn)
             elif is_consumables:
                 if not hasattr(self.api, "_legacy_consumables"):
@@ -1471,6 +1573,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         interval: float = 2.0,
     ) -> None:
         """Rapidly poll coordinator until robot status genuinely changes in the cloud."""
+        if getattr(self, "_auth_failed", False):
+            return
         old_task = self._burst_poll_tasks.get(sn)
         if old_task and not old_task.done():
             old_task.cancel()
@@ -1485,6 +1589,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                     max_attempts,
                 )
                 for attempt in range(1, max_attempts + 1):
+                    if getattr(self, "_auth_failed", False):
+                        break
                     await asyncio.sleep(interval)
                     await self.async_refresh()
                     dev = self.data.get(sn) if self.data else None
@@ -1517,6 +1623,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         interval: float = 2.5,
     ) -> None:
         """Briefly poll after a map sync or floor switch until the new map package lands."""
+        if getattr(self, "_auth_failed", False):
+            return
         if not getattr(self, "hass", None) or not hasattr(self.hass, "async_create_task"):
             return
         task_key = f"map_{sn}"
@@ -1530,6 +1638,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         async def _loop() -> None:
             try:
                 for attempt in range(1, max_attempts + 1):
+                    if getattr(self, "_auth_failed", False):
+                        break
                     await asyncio.sleep(interval)
                     self.clear_map_cache(sn)
                     await self.async_refresh()
@@ -1567,11 +1677,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
 
     async def async_shutdown(self) -> None:
         """Cancel any pending background burst-poll / map-watch tasks on unload."""
-        tasks = list(self._burst_poll_tasks.values())
-        self._burst_poll_tasks.clear()
-        for task in tasks:
-            if task and not task.done():
-                task.cancel()
+        self._cancel_background_watches()
 
     async def async_sync_map(self, sn: str, duration: int = 60) -> None:
         """Force the vacuum to upload a fresh map package and refresh the cached render."""
