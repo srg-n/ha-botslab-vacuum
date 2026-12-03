@@ -640,14 +640,19 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
                 "Please use full cleaning or zone cleaning (clean_zone) instead."
             )
 
+        try:
+            repeats = max(1, int(repeat_times or 1))
+        except (ValueError, TypeError):
+            repeats = 1
+
         area_setting = copy.deepcopy(smart_area)
         area_setting["activeIds"] = int_room_ids
-        area_setting["cleanTimes"] = repeat_times
+        area_setting["cleanTimes"] = repeats
 
         for room in area_setting.get("value", []):
             rid = room.get("id")
             if rid in int_room_ids:
-                room["cleanTimes"] = repeat_times
+                room["cleanTimes"] = repeats
                 if fan_speed and fan_speed in FAN_SPEEDS_HA_TO_360:
                     room["windMode"] = FAN_SPEEDS_HA_TO_360[fan_speed]
                 if water_level and water_level in WATER_LEVEL_TO_INT:
@@ -714,6 +719,11 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
             record = await self.target.get_latest_clean_record(sn)
             map_id = int(record.get("mapId", 1)) if record else 1
 
+        try:
+            repeats = max(1, int(repeat_times or 1))
+        except (ValueError, TypeError):
+            repeats = 1
+
         areas = []
         for i, z in enumerate(zones):
             x1, y1, x2, y2 = int(z[0]), int(z[1]), int(z[2]), int(z[3])
@@ -725,6 +735,7 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
                 "tag": "",
                 "id": i + 1,
                 "mode": "default",
+                "cleanTimes": repeats,
             })
 
         payload = {
@@ -735,18 +746,22 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
                         "mapId": map_id,
                         "cleanId": [-2],
                         "extraAreas": areas,
+                        "cleanTimes": repeats,
                     },
                 },
                 {
                     "infoType": "21005",
-                    "data": {"mode": "reAppointClean"},
+                    "data": {
+                        "mode": "reAppointClean",
+                        "globalCleanTimes": repeats,
+                    },
                 },
             ],
             "mainCmds": ["21005"],
         }
         await self.target.send_legacy_360_cmd(sn, "30000", payload)
         self._legacy_cached_status[sn] = STATUS_CLEANING
-        _LOGGER.info("Legacy 360 zone cleaning started on %s for %d zone(s)", sn, len(areas))
+        _LOGGER.info("Legacy 360 zone cleaning started on %s for %d zone(s) (repeats=%d)", sn, len(areas), repeats)
 
     async def start_clean(self, sn: str, product_key: str = "") -> None:
         """Start full/default cleaning operation on legacy 360."""

@@ -184,3 +184,54 @@ def test_zone_signature_is_order_independent_and_ignores_names():
     assert _zone_signature([first]) != _zone_signature([mop])
     assert _zone_signature([first, mop]) == _zone_signature([mop, first])
     assert _zone_signature([]) == []
+
+
+def test_normal_cleaning_area_with_forbid_type_is_never_a_forbidden_zone():
+    assert (
+        _map_area_to_ha_zone(
+            {
+                "active": "normal",
+                "forbidType": "all",
+                "vertexs": [[0, 0], [0, 100], [100, 100], [100, 0]],
+            }
+        )
+        is None
+    )
+    assert (
+        _map_area_to_ha_zone(
+            {
+                "active": "normal",
+                "forbidType": "mop",
+                "vertexs": [[0, 0], [0, 100], [100, 100], [100, 0]],
+            }
+        )
+        is None
+    )
+
+
+def test_normalize_no_go_zone_drops_normal_and_clean_zones():
+    assert (
+        _normalize_no_go_zone(
+            {
+                "active": "normal",
+                "forbidType": "all",
+                "vertexs": [[0, 0], [0, 10], [10, 10], [10, 0]],
+            },
+            0,
+        )
+        == {}
+    )
+    assert _normalize_no_go_zone({"type": "clean", "points": [0, 0, 10, 10]}, 0) == {}
+    assert _normalize_no_go_zone({"type": "zone", "points": [0, 0, 10, 10]}, 0) == {}
+
+
+def test_ha_zone_to_map_area_preserves_normal_type_without_converting_to_forbid():
+    area = _ha_zone_to_map_area(
+        {"type": "normal", "points": [10, 20, 30, 40], "cleanTimes": 2}, 4
+    )
+    assert area is not None
+    assert area["active"] == "normal"
+    assert "type" not in area
+    assert area["cleanTimes"] == 2
+    assert area["vertexs"] == [[10, 20], [10, 40], [30, 40], [30, 20]]
+

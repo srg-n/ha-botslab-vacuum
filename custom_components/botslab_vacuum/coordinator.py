@@ -461,6 +461,8 @@ def _normalize_no_go_zone(zone: dict[str, Any], index: int = 0) -> dict[str, Any
     active = str(zone.get("active") or "").strip().lower()
     forbid_type = str(zone.get("forbidType") or "").strip().lower()
 
+    if active == "normal" or raw_type in ("normal", "clean", "zone"):
+        return {}
     if raw_type in ("no_go", "forbid", "sweep"):
         z_type = "forbid"
     elif raw_type in ("no_mop", "mop"):
@@ -1293,7 +1295,9 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             cloud_no_go = dev_map_info.no_go_zones if dev_map_info else []
             if dev_map_info is not None:
                 cloud_zones = [
-                    _normalize_no_go_zone(z, i) for i, z in enumerate(cloud_no_go)
+                    norm
+                    for i, z in enumerate(cloud_no_go)
+                    if (norm := _normalize_no_go_zone(z, i))
                 ]
                 pending_until = self._pending_area_writes.get(sn)
                 if pending_until is None:
@@ -1308,7 +1312,11 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
 
             active_no_go = list(
                 self._saved_no_go_zones.get(sn)
-                or [_normalize_no_go_zone(z, i) for i, z in enumerate(cloud_no_go)]
+                or [
+                    norm
+                    for i, z in enumerate(cloud_no_go)
+                    if (norm := _normalize_no_go_zone(z, i))
+                ]
             )
 
             if dev_map_info is not None and sn in self._pending_area_writes:
@@ -1826,7 +1834,9 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                     # Remember the acknowledged list so the UI does not show stale areas
                     # until the robot re-uploads its map package.
                     written = [
-                        _normalize_no_go_zone(z, i) for i, z in enumerate(to_send)
+                        norm
+                        for i, z in enumerate(to_send)
+                        if (norm := _normalize_no_go_zone(z, i))
                     ]
                     self._saved_no_go_zones[sn] = written
                     self._pending_area_writes[sn] = (
@@ -1867,8 +1877,9 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                         _areas_for_write(dev, non_carpet_zones),
                     )
                     written = [
-                        _normalize_no_go_zone(z, i)
+                        norm
                         for i, z in enumerate(non_carpet_zones)
+                        if (norm := _normalize_no_go_zone(z, i))
                     ]
                     self._saved_no_go_zones[sn] = written
                     self._pending_area_writes[sn] = (
@@ -2156,9 +2167,9 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             )
 
         normalized = [
-            _normalize_no_go_zone(p, i)
+            norm
             for i, p in enumerate(places or [])
-            if isinstance(p, dict)
+            if isinstance(p, dict) and (norm := _normalize_no_go_zone(p, i))
         ]
 
         await self.api.set_no_go_zones(

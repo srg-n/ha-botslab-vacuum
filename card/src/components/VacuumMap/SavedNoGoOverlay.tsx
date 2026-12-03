@@ -6,16 +6,9 @@ import { useHass, useEntity } from '@/contexts';
 import { useTranslation } from '@/hooks/useTranslation';
 import { logger } from '@/utils/logger';
 
-export interface SavedNoGoZoneItem {
-  type?: string;
-  points?: number[];
-  vertexs?: number[][];
-  x1?: number;
-  y1?: number;
-  x2?: number;
-  y2?: number;
-  [key: string]: unknown;
-}
+import { resolveZoneKind, type SavedNoGoZoneItem } from '@/utils';
+
+export type { SavedNoGoZoneItem };
 
 interface SavedNoGoOverlayProps {
   noGoZones: SavedNoGoZoneItem[];
@@ -24,18 +17,6 @@ interface SavedNoGoOverlayProps {
   imageHeight: number;
   editable: boolean;
   onZoneDeleted?: (message: string) => void;
-}
-
-/** Normalize the many spellings the integration / robot may use for an area kind. */
-function resolveZoneKind(zone: SavedNoGoZoneItem): 'nogo' | 'nomop' | 'wall' {
-  const raw = String(zone.type ?? '').toLowerCase();
-  if (raw === 'line' || raw === 'wall' || raw === 'virtual_wall') return 'wall';
-  if (raw === 'mop' || raw === 'no_mop' || raw === 'nomop') return 'nomop';
-  const active = String((zone as Record<string, unknown>).active ?? '').toLowerCase();
-  if (active === 'line') return 'wall';
-  const forbidType = String((zone as Record<string, unknown>).forbidType ?? '').toLowerCase();
-  if (forbidType === 'mop') return 'nomop';
-  return 'nogo';
 }
 
 export function SavedNoGoOverlay({
@@ -105,6 +86,7 @@ export function SavedNoGoOverlay({
     <div className="vacuum-map__saved-zones-layer">
       {noGoZones.map((zone, index) => {
         const kind = resolveZoneKind(zone);
+        if (!kind) return null;
         const isWall = kind === 'wall';
 
         let x1 = 0, y1 = 0, x2 = 0, y2 = 0;

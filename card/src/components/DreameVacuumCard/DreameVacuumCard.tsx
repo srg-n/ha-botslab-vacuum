@@ -28,6 +28,8 @@ import {
   resolveMapEntityId,
   readLiveMapFloor,
   resolveCleaningSelection,
+  resolveRoomRepeatTimes,
+  shouldResetRepeatCount,
   mapDiagnostic,
 } from '@/utils';
 import { isRtlLanguage, resolveChromeLanguage } from '@/i18n';
@@ -178,11 +180,13 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
     setSelectedMode,
   ]);
 
-  // Reset repeat count when vacuum stops cleaning
+  // Reset repeat count only when vacuum finishes/stops an active cleaning session
+  const wasCleaningRef = useRef(isCleaning);
   useEffect(() => {
-    if (!isCleaning) {
+    if (shouldResetRepeatCount(wasCleaningRef.current, isCleaning)) {
       resetRepeatCount();
     }
+    wasCleaningRef.current = isCleaning;
   }, [isCleaning, resetRepeatCount]);
 
   // Toast notifications
@@ -234,10 +238,11 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
         for (const roomId of selectedRooms.keys()) {
           const cfg = storedConfigs[roomId];
           if (cfg) {
+            const effectiveRepeat = resolveRoomRepeatTimes(repeatCount, cfg.cleaningTimes);
             cfgMap[String(roomId)] = {
               fan_speed: cfg.suctionLevel,
               water_level: cfg.wetnessLevel === 1 ? 'low' : cfg.wetnessLevel === 2 ? 'medium' : 'high',
-              repeat_times: Number(cfg.cleaningTimes || 1),
+              repeat_times: effectiveRepeat,
             };
           }
         }

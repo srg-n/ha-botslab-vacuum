@@ -577,7 +577,10 @@ def render_map_advanced(
     for zone in no_go_zones or []:
         if not isinstance(zone, dict):
             continue
-        ztype = str(zone.get("type") or zone.get("active") or "forbid").lower()
+        active_val = str(zone.get("active") or "").strip().lower()
+        ztype = str(zone.get("type") or active_val or "forbid").strip().lower()
+        if active_val == "normal" or ztype in ("normal", "clean", "zone"):
+            continue
         if ztype == "line":
             ztype = "wall"
 

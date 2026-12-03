@@ -141,20 +141,25 @@ def _rect_to_vertexs(points: Any) -> list[list[int]]:
 def _map_area_to_ha_zone(area: dict[str, Any]) -> dict[str, Any] | None:
     """Map a robot map-area entry to the Home Assistant zone model.
 
-    Returns ``None`` for entries that are not areas (e.g. inactive "normal" areas).
+    Returns ``None`` for entries that are not restricted areas (e.g. "normal" cleaning areas).
     """
     active = str(area.get("active") or "").strip().lower()
     forbid_type = str(area.get("forbidType") or "").strip().lower()
+    raw_type = str(area.get("type") or "").strip().lower()
 
-    if active == AREA_ACTIVE_LINE:
+    if active == AREA_ACTIVE_NORMAL or raw_type in ("normal", "clean", "zone"):
+        # Cleaning / normal area: kept in the map's area list, never a forbidden zone.
+        return None
+    if active == AREA_ACTIVE_LINE or raw_type in ("line", "wall", "virtual_wall"):
         zone_type = ZONE_TYPE_LINE
+    elif raw_type in ("mop", "no_mop"):
+        zone_type = ZONE_TYPE_MOP
+    elif raw_type in ("forbid", "no_go", "sweep"):
+        zone_type = ZONE_TYPE_FORBID
     elif forbid_type == AREA_TYPE_MOP:
         zone_type = ZONE_TYPE_MOP
     elif active == AREA_ACTIVE_FORBID or forbid_type == AREA_TYPE_ALL:
         zone_type = ZONE_TYPE_FORBID
-    elif active == AREA_ACTIVE_NORMAL:
-        # Inactive area: kept by the robot but not applied - do not surface it.
-        return None
     else:
         return None
 
@@ -189,14 +194,18 @@ def _ha_zone_to_map_area(zone: dict[str, Any], index: int) -> dict[str, Any] | N
     # and virtual walls.  ``SetZones`` replaces the whole list, so entries handed to us
     # verbatim must be preserved as-is instead of being converted into forbidden areas.
     raw_active = str(zone.get("active") or "").strip().lower()
-    if raw_active == AREA_ACTIVE_NORMAL and not zone.get("type"):
+    raw_type = str(zone.get("type") or "").strip().lower()
+    if raw_active == AREA_ACTIVE_NORMAL or raw_type in ("normal", "clean", "zone"):
         preserved = dict(zone)
+        preserved.pop("type", None)
         vertexs_raw = preserved.get("vertexs")
         vertexs = []
         if isinstance(vertexs_raw, list):
             for pt in vertexs_raw:
                 if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                     vertexs.append([int(round(float(pt[0]))), int(round(float(pt[1])))])
+        if not vertexs:
+            vertexs = _rect_to_vertexs(preserved.get("points"))
         if not vertexs:
             return None
         preserved.update(
@@ -1839,12 +1848,17 @@ class BotslabModernClient(BotslabBaseApiClient):
         if not int_room_ids and not str_room_ids:
             raise BotslabApiError(f"No valid room IDs found in input: {room_ids}")
 
+        try:
+            repeat_times_int = max(1, int(repeat_times or 1))
+        except (ValueError, TypeError):
+            repeat_times_int = 1
+
         _LOGGER.info(
             "Starting clean_rooms on %s (map_id=%s, target_rooms=%s, repeats=%d, speed=%s, water=%s)",
             sn,
             map_id,
             int_room_ids,
-            repeat_times,
+            repeat_times_int,
             fan_speed,
             water_level,
         )
@@ -1861,17 +1875,23 @@ class BotslabModernClient(BotslabBaseApiClient):
                     if rid_key:
                         norm_room_cfg[rid_key] = item
 
+        selected_repeats: list[int] = []
         for r in room_list:
             rid = r.get("id")
             str_rid = str(rid).strip() if rid is not None else ""
             if rid in int_room_ids or str_rid in str_room_ids:
                 rcfg = norm_room_cfg.get(str_rid, {})
-                r_repeats = rcfg.get("repeat_times", repeat_times)
+                raw_r_repeats = rcfg.get("repeat_times")
+                try:
+                    r_repeats = max(1, int(raw_r_repeats)) if raw_r_repeats is not None else repeat_times_int
+                except (ValueError, TypeError):
+                    r_repeats = repeat_times_int
+                selected_repeats.append(r_repeats)
                 r_speed = rcfg.get("fan_speed", fan_speed)
                 r_water = rcfg.get("water_level", water_level)
 
                 r["active"] = "normal"
-                r["cleanTimes"] = int(r_repeats)
+                r["cleanTimes"] = r_repeats
                 if r_speed:
                     r["windMode"] = FAN_SPEEDS_HA_TO_360.get(str(r_speed).lower(), "auto")
                 if r_water is not None:
@@ -1882,13 +1902,17 @@ class BotslabModernClient(BotslabBaseApiClient):
             else:
                 r["active"] = None
 
+        global_clean_times = repeat_times_int
+        if global_clean_times == 1 and selected_repeats and len(set(selected_repeats)) == 1:
+            global_clean_times = selected_repeats[0]
+
         sweep_payload = {
             "mapId": map_id,
             "value": room_list,
             "activeIds": int_room_ids,
             "areaCleanActiveId": None,
             "autoOrder": bool(auto_order),
-            "cleanTimes": repeat_times,
+            "cleanTimes": global_clean_times,
             "isAttrOn": 1,
         }
 
@@ -1896,7 +1920,11 @@ class BotslabModernClient(BotslabBaseApiClient):
         for idx, rid in enumerate(int_room_ids, start=1):
             str_rid = str(rid)
             rcfg = norm_room_cfg.get(str_rid, {})
-            r_repeats = rcfg.get("repeat_times", repeat_times)
+            raw_r_repeats = rcfg.get("repeat_times")
+            try:
+                r_repeats = max(1, int(raw_r_repeats)) if raw_r_repeats is not None else repeat_times_int
+            except (ValueError, TypeError):
+                r_repeats = repeat_times_int
             r_speed = rcfg.get("fan_speed", fan_speed)
             r_noisy = (
                 FAN_SPEEDS_HA_TO_360.get(str(r_speed).lower(), "auto")
@@ -1933,7 +1961,7 @@ class BotslabModernClient(BotslabBaseApiClient):
                     "mapId": map_id,
                     "cleanAreas": [],
                     "activeIdAttr": None,
-                    "cleanTimes": int(r_repeats),
+                    "cleanTimes": r_repeats,
                     "startTime": 79200,
                     "alternateStartTime": 79200,
                     "isAttrOn": None,
@@ -2045,8 +2073,17 @@ class BotslabModernClient(BotslabBaseApiClient):
                 "Cannot start zone cleaning: active map ID is unknown"
             )
 
+        try:
+            repeats = max(1, int(repeat_times or 1))
+        except (ValueError, TypeError):
+            repeats = 1
+
         wp = WATER_LEVEL_TO_INT.get(str(water_level).lower(), 0) if water_level else 0
-        wind_mode = str(fan_speed).lower() if fan_speed else "auto"
+        wind_mode = (
+            FAN_SPEEDS_HA_TO_360.get(str(fan_speed).lower(), "auto")
+            if fan_speed
+            else "auto"
+        )
         zone_objs = []
         for i, z in enumerate(valid_zones):
             x1, y1, x2, y2 = z[0], z[1], z[2], z[3]
@@ -2057,7 +2094,7 @@ class BotslabModernClient(BotslabBaseApiClient):
                 "active": "normal",
                 "forbidType": None,
                 "windMode": wind_mode,
-                "cleanTimes": repeat_times,
+                "cleanTimes": repeats,
                 "waterPump": wp,
                 "material": 0,
                 "roomType": None,
@@ -2085,8 +2122,8 @@ class BotslabModernClient(BotslabBaseApiClient):
         zones_payload = {
             "zones": zone_objs,
             "activeIds": active_ids,
-            "cleanTimes": repeat_times,
-            "isAttrOn": 0,
+            "cleanTimes": repeats,
+            "isAttrOn": 1,
         }
 
         res = await self.invoke_async(

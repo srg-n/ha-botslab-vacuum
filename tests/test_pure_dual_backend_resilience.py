@@ -193,10 +193,15 @@ from custom_components.botslab_vacuum.const import (  # noqa: E402
     INFO_360_MAP_INFO,
     MAP_MAX_SIDE_PX,
 )
+from custom_components.botslab_vacuum.api_botslab import (  # noqa: E402
+    _ha_zone_to_map_area,
+    _map_area_to_ha_zone,
+)
 from custom_components.botslab_vacuum.coordinator import (  # noqa: E402
     BotslabVacuumCoordinator,
     _DIAGNOSTIC_LOGGER,
     _log_api_error,
+    _normalize_no_go_zone,
 )
 from custom_components.botslab_vacuum.exceptions import (  # noqa: E402
     BotslabAuthError,
@@ -892,6 +897,208 @@ def test_privacy_safe_diagnostics_logger_redacts_secrets() -> None:
     assert "message=[redacted]" in records[1]
 
 
+# ---------------------------------------------------------------- 5. Area Cleaning & 2x Repeat Fixes
+def test_area_cleaning_never_becomes_forbidden_zone_and_roundtrips() -> None:
+    """Normal cleaning areas (even with forbidType='all'/'mop') stay clean_zones, never no_go_zones."""
+    normal_all = {
+        "active": "normal",
+        "forbidType": "all",
+        "cleanTimes": 2,
+        "vertexs": [[100, 200], [100, 400], [300, 400], [300, 200]],
+    }
+    normal_mop = {
+        "active": "normal",
+        "forbidType": "mop",
+        "vertexs": [[0, 0], [0, 50], [50, 50], [50, 0]],
+    }
+    real_forbid = {
+        "active": "forbid",
+        "forbidType": "all",
+        "vertexs": [[500, 500], [500, 700], [700, 700], [700, 500]],
+    }
+
+    assert _map_area_to_ha_zone(normal_all) is None
+    assert _map_area_to_ha_zone(normal_mop) is None
+    mapped_forbid = _map_area_to_ha_zone(real_forbid)
+    assert mapped_forbid is not None and mapped_forbid["type"] == "forbid"
+
+    assert _normalize_no_go_zone(normal_all, 0) == {}
+    assert _normalize_no_go_zone({"type": "clean", "points": [0, 0, 10, 10]}, 0) == {}
+    assert _normalize_no_go_zone({"type": "zone", "points": [0, 0, 10, 10]}, 0) == {}
+
+    preserved = _ha_zone_to_map_area({"type": "normal", "points": [10, 20, 30, 40], "cleanTimes": 2}, 2)
+    assert preserved is not None
+    assert preserved["active"] == "normal"
+    assert "type" not in preserved
+    assert preserved["cleanTimes"] == 2
+
+    api = _make_modern_api()
+    info = api._build_map_info(
+        {
+            "width": 100,
+            "height": 100,
+            "resolution": 0.05,
+            "x_min": -2.5,
+            "y_min": -2.5,
+            "area": [normal_all, normal_mop, real_forbid],
+        }
+    )
+    assert info is not None
+    assert len(info.no_go_zones) == 1
+    assert info.no_go_zones[0]["type"] == "forbid"
+    assert len(info.clean_zones) == 2
+
+
+def test_modern_clean_zone_sets_is_attr_on_1_and_repeats_and_wind_mode() -> None:
+    """Modern clean_zone enables isAttrOn=1, sets cleanTimes=repeats, and maps windMode."""
+    api = _make_modern_api()
+    client = api
+    client.set_fan_speed = AsyncMock()
+    client.set_water_level = AsyncMock()
+    client.get_property_extended = AsyncMock(
+        return_value=({"MapPkgOssInfo": json.dumps({"MapID": 42})}, {})
+    )
+    invoked_async: list[tuple[str, dict]] = []
+    invoked_sync: list[tuple[str, dict]] = []
+
+    async def fake_invoke_async(sn: str, pk: str, method: str, args: dict) -> dict:
+        invoked_async.append((method, args))
+        return {"code": 0, "data": {"request_id": "req-1"}}
+
+    async def fake_invoke_sync(sn: str, pk: str, method: str, args: dict) -> dict:
+        invoked_sync.append((method, args))
+        return {"code": 0, "data": {}}
+
+    client.invoke_async = fake_invoke_async  # type: ignore[method-assign]
+    client.invoke_sync = fake_invoke_sync  # type: ignore[method-assign]
+    client.wait_async_reply = AsyncMock(return_value=True)
+
+    asyncio.run(
+        client.clean_zone(
+            "SN_MOD",
+            "pk1",
+            [[100.0, 200.0, 500.0, 600.0]],
+            repeat_times=2,
+            fan_speed="powerful",
+            water_level="high",
+        )
+    )
+
+    assert len(invoked_async) == 1
+    assert invoked_async[0][0] == "SetZones"
+    assert invoked_async[0][1]["MapID"] == 42
+    zones_payload = json.loads(invoked_async[0][1]["ZonesList"])
+    assert zones_payload["isAttrOn"] == 1
+    assert zones_payload["cleanTimes"] == 2
+    assert zones_payload["activeIds"] == [1]
+    assert len(zones_payload["zones"]) == 1
+    z0 = zones_payload["zones"][0]
+    assert z0["active"] == "normal"
+    assert z0["cleanTimes"] == 2
+    assert z0["windMode"] == "strong"
+    assert z0["waterPump"] == 3
+
+    assert invoked_sync == [("StartCleanInZones", {})]
+
+
+def test_modern_clean_rooms_repeat_times_and_rooms_config() -> None:
+    """Modern clean_rooms applies repeat_times (and room-level 2x overrides) to SetCleanPolicyList & OSS payload."""
+    api = _make_modern_api()
+    client = api
+    client.set_fan_speed = AsyncMock()
+    client.set_water_level = AsyncMock()
+    client.wait_async_reply = AsyncMock(return_value=True)
+    client.get_upload_config = AsyncMock(return_value={"bucket": "b"})
+
+    sample_map = {
+        "mapId": 77,
+        "cleanId": "cid-77",
+        "smartArea": {
+            "value": [
+                {"id": 1, "name": "Kitchen"},
+                {"id": 2, "name": "Hallway"},
+            ]
+        },
+    }
+    client.get_map_json = AsyncMock(return_value=(sample_map, {"MapPkgOssInfo": {"MapID": 77}}))
+
+    policies_sent: list[dict] = []
+    oss_payloads: list[dict] = []
+
+    async def fake_invoke_async(sn: str, pk: str, method: str, args: dict) -> dict:
+        if method == "SetCleanPolicyList":
+            policies_sent.append(json.loads(args["CleanPolicyList"]))
+        return {"code": 0, "data": {"request_id": f"req-{method}"}}
+
+    async def fake_upload_oss(upload_info: dict, payload: dict) -> str:
+        oss_payloads.append(payload)
+        return "aliyun://b.oss/path.txt"
+
+    client.invoke_async = fake_invoke_async  # type: ignore[method-assign]
+    client._upload_to_oss = fake_upload_oss  # type: ignore[method-assign]
+
+    # Case 1: global repeat_times=2
+    asyncio.run(
+        client.clean_rooms(
+            "SN_MOD",
+            "pk1",
+            ["1"],
+            repeat_times=2,
+            fan_speed="standard",
+        )
+    )
+    assert policies_sent[-1]["value"][0]["cleanTimes"] == 2
+    assert policies_sent[-1]["value"][0]["workNoisy"] == "auto"
+    assert oss_payloads[-1]["cleanTimes"] == 2
+    assert oss_payloads[-1]["isAttrOn"] == 1
+    assert oss_payloads[-1]["value"][0]["cleanTimes"] == 2
+    assert oss_payloads[-1]["value"][1]["active"] is None
+
+    # Case 2: global repeat_times=1 with all selected rooms configured for 2x
+    asyncio.run(
+        client.clean_rooms(
+            "SN_MOD",
+            "pk1",
+            ["1"],
+            repeat_times=1,
+            rooms_config={"1": {"repeat_times": 2, "fan_speed": "powerful"}},
+        )
+    )
+    assert policies_sent[-1]["value"][0]["cleanTimes"] == 2
+    assert policies_sent[-1]["value"][0]["workNoisy"] == "strong"
+    assert oss_payloads[-1]["cleanTimes"] == 2
+    assert oss_payloads[-1]["value"][0]["cleanTimes"] == 2
+    assert oss_payloads[-1]["value"][0]["windMode"] == "strong"
+
+
+def test_legacy_360_clean_zone_propagates_repeat_times() -> None:
+    """Legacy 360 _clean_zone_legacy_360 sets cleanTimes and globalCleanTimes from repeat_times."""
+    api = _make_legacy_api()
+    api._legacy_live_maps["S6SN"] = {"mapId": 9876, "width": 10, "height": 10, "map": "AA"}
+    sent_cmds: list[tuple[str, str, dict]] = []
+
+    async def fake_send_cmd(sn: str, info_type: str, data: dict) -> dict:
+        sent_cmds.append((sn, info_type, data))
+        return {"errno": 0}
+
+    api.send_legacy_360_cmd = fake_send_cmd  # type: ignore[method-assign]
+    asyncio.run(api._legacy_client._clean_zone_legacy_360("S6SN", [[100, 200, 300, 400]], repeat_times=2))
+
+    assert len(sent_cmds) == 1
+    sn, info_type, payload = sent_cmds[0]
+    assert sn == "S6SN"
+    assert info_type == INFO_360_COMPOSITE
+    cmd_21023 = payload["cmds"][0]
+    cmd_21005 = payload["cmds"][1]
+    assert cmd_21023["infoType"] == "21023"
+    assert cmd_21023["data"]["cleanTimes"] == 2
+    assert cmd_21023["data"]["extraAreas"][0]["cleanTimes"] == 2
+    assert cmd_21023["data"]["extraAreas"][0]["active"] == "normal"
+    assert cmd_21005["infoType"] == "21005"
+    assert cmd_21005["data"]["mode"] == "reAppointClean"
+    assert cmd_21005["data"]["globalCleanTimes"] == 2
+
+
 # ---------------------------------------------------------------- Standalone runner
 class DualBackendResilienceTests(unittest.TestCase):
     def test_all(self) -> None:
@@ -910,6 +1117,10 @@ class DualBackendResilienceTests(unittest.TestCase):
         test_http_429_retry_after_triggers_shared_client_cooldown()
         test_auth_failure_stops_background_watches_and_camera_fetches()
         test_privacy_safe_diagnostics_logger_redacts_secrets()
+        test_area_cleaning_never_becomes_forbidden_zone_and_roundtrips()
+        test_modern_clean_zone_sets_is_attr_on_1_and_repeats_and_wind_mode()
+        test_modern_clean_rooms_repeat_times_and_rooms_config()
+        test_legacy_360_clean_zone_propagates_repeat_times()
 
 
 if __name__ == "__main__":
