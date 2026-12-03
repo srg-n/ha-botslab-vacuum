@@ -22,6 +22,7 @@ from .api import BotslabVacuumApi, working_status_to_state
 from .const import (
     ACTIVE_SCAN_INTERVAL,
     ACTIVE_STATUSES,
+    AREA_ACTIVE_CLEANING_TYPES,
     BATTERY_KEYS_360,
     CARPET_MODES,
     CONF_EMAIL,
@@ -461,7 +462,7 @@ def _normalize_no_go_zone(zone: dict[str, Any], index: int = 0) -> dict[str, Any
     active = str(zone.get("active") or "").strip().lower()
     forbid_type = str(zone.get("forbidType") or "").strip().lower()
 
-    if active == "normal" or raw_type in ("normal", "clean", "zone"):
+    if active in AREA_ACTIVE_CLEANING_TYPES or raw_type in ("normal", "depth", "clean", "zone"):
         return {}
     if raw_type in ("no_go", "forbid", "sweep"):
         z_type = "forbid"

@@ -579,7 +579,10 @@ def render_map_advanced(
             continue
         active_val = str(zone.get("active") or "").strip().lower()
         ztype = str(zone.get("type") or active_val or "forbid").strip().lower()
-        if active_val == "normal" or ztype in ("normal", "clean", "zone"):
+        if (
+            active_val in ("normal", "depth", "normal_circle", "depth_circle", "normal_poly", "depth_poly")
+            or ztype in ("normal", "depth", "clean", "zone")
+        ):
             continue
         if ztype == "line":
             ztype = "wall"

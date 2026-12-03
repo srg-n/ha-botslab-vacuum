@@ -240,7 +240,16 @@ SERVICE_MODIFY_AREAS: Final = "ModifyAreas"
 # Area kinds as stored by the robot in the map document "area" array.
 AREA_ACTIVE_FORBID: Final = "forbid"   # no-go / no-mop area
 AREA_ACTIVE_LINE: Final = "line"       # virtual wall
-AREA_ACTIVE_NORMAL: Final = "normal"   # inactive area (kept in the list, not applied)
+AREA_ACTIVE_NORMAL: Final = "normal"   # 1x cleaning / inactive area
+AREA_ACTIVE_DEPTH: Final = "depth"     # 2x (depth) zone cleaning area
+AREA_ACTIVE_CLEANING_TYPES: Final[frozenset[str]] = frozenset({
+    AREA_ACTIVE_NORMAL,
+    AREA_ACTIVE_DEPTH,
+    "normal_circle",
+    "depth_circle",
+    "normal_poly",
+    "depth_poly",
+})
 
 # Area restriction type ("forbidType") as stored by the robot.
 AREA_TYPE_ALL: Final = "all"   # forbidden for every cleaning mode (no-go)

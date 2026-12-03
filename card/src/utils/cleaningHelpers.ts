@@ -11,11 +11,22 @@ export interface SavedNoGoZoneItem {
   [key: string]: unknown;
 }
 
+const CLEANING_ACTIVE_VALUES = new Set([
+  'normal',
+  'depth',
+  'normal_circle',
+  'depth_circle',
+  'normal_poly',
+  'depth_poly',
+]);
+
+const CLEANING_TYPE_VALUES = new Set(['normal', 'depth', 'clean', 'zone']);
+
 /** Normalize the many spellings the integration / robot may use for an area kind. */
 export function resolveZoneKind(zone: SavedNoGoZoneItem): 'nogo' | 'nomop' | 'wall' | null {
   const raw = String(zone.type ?? '').trim().toLowerCase();
   const active = String(zone.active ?? '').trim().toLowerCase();
-  if (active === 'normal' || raw === 'normal' || raw === 'clean' || raw === 'zone') return null;
+  if (CLEANING_ACTIVE_VALUES.has(active) || CLEANING_TYPE_VALUES.has(raw)) return null;
   if (raw === 'line' || raw === 'wall' || raw === 'virtual_wall' || active === 'line') return 'wall';
   if (raw === 'mop' || raw === 'no_mop' || raw === 'nomop') return 'nomop';
   if (raw === 'forbid' || raw === 'no_go' || raw === 'nogo' || raw === 'sweep') return 'nogo';

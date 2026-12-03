@@ -21,6 +21,8 @@ from .api_base import (
 )
 from .const import (
     ACTIVE_STATUSES,
+    AREA_ACTIVE_CLEANING_TYPES,
+    AREA_ACTIVE_DEPTH,
     AREA_ACTIVE_FORBID,
     AREA_ACTIVE_LINE,
     AREA_ACTIVE_NORMAL,
@@ -147,8 +149,8 @@ def _map_area_to_ha_zone(area: dict[str, Any]) -> dict[str, Any] | None:
     forbid_type = str(area.get("forbidType") or "").strip().lower()
     raw_type = str(area.get("type") or "").strip().lower()
 
-    if active == AREA_ACTIVE_NORMAL or raw_type in ("normal", "clean", "zone"):
-        # Cleaning / normal area: kept in the map's area list, never a forbidden zone.
+    if active in AREA_ACTIVE_CLEANING_TYPES or raw_type in ("normal", "depth", "clean", "zone"):
+        # Cleaning / normal / depth area: kept in the map's area list, never a forbidden zone.
         return None
     if active == AREA_ACTIVE_LINE or raw_type in ("line", "wall", "virtual_wall"):
         zone_type = ZONE_TYPE_LINE
@@ -195,7 +197,7 @@ def _ha_zone_to_map_area(zone: dict[str, Any], index: int) -> dict[str, Any] | N
     # verbatim must be preserved as-is instead of being converted into forbidden areas.
     raw_active = str(zone.get("active") or "").strip().lower()
     raw_type = str(zone.get("type") or "").strip().lower()
-    if raw_active == AREA_ACTIVE_NORMAL or raw_type in ("normal", "clean", "zone"):
+    if raw_active in AREA_ACTIVE_CLEANING_TYPES or raw_type in ("normal", "depth", "clean", "zone"):
         preserved = dict(zone)
         preserved.pop("type", None)
         vertexs_raw = preserved.get("vertexs")
@@ -208,12 +210,17 @@ def _ha_zone_to_map_area(zone: dict[str, Any], index: int) -> dict[str, Any] | N
             vertexs = _rect_to_vertexs(preserved.get("points"))
         if not vertexs:
             return None
+        preserved_active = (
+            raw_active
+            if raw_active in AREA_ACTIVE_CLEANING_TYPES
+            else (AREA_ACTIVE_DEPTH if raw_type == "depth" else AREA_ACTIVE_NORMAL)
+        )
         preserved.update(
             {
                 "name": str(preserved.get("name") or f"rect{index + 1}"),
                 "id": int(index),
                 "mode": preserved.get("mode") or "default",
-                "active": AREA_ACTIVE_NORMAL,
+                "active": preserved_active,
                 "forbidType": preserved.get("forbidType"),
                 "vertexs": vertexs,
                 "tag": str(preserved.get("tag") or f"tag{index}"),
@@ -1080,7 +1087,7 @@ class BotslabModernClient(BotslabBaseApiClient):
             a
             for a in raw_area
             if isinstance(a, dict)
-            and str(a.get("active") or "").strip().lower() == AREA_ACTIVE_NORMAL
+            and str(a.get("active") or "").strip().lower() in AREA_ACTIVE_CLEANING_TYPES
         ]
         carpets = map_json.get("carpets") or map_json.get("carpet_rect") or []
 
@@ -2084,15 +2091,16 @@ class BotslabModernClient(BotslabBaseApiClient):
             if fan_speed
             else "auto"
         )
+        zone_active = AREA_ACTIVE_DEPTH if repeats >= 2 else AREA_ACTIVE_NORMAL
         zone_objs = []
         for i, z in enumerate(valid_zones):
             x1, y1, x2, y2 = z[0], z[1], z[2], z[3]
             zone_objs.append({
                 "name": f"rect{i+1}",
                 "id": i + 1,
-                "mode": None,
-                "active": "normal",
-                "forbidType": None,
+                "mode": "default",
+                "active": zone_active,
+                "forbidType": AREA_TYPE_ALL,
                 "windMode": wind_mode,
                 "cleanTimes": repeats,
                 "waterPump": wp,
@@ -2100,7 +2108,7 @@ class BotslabModernClient(BotslabBaseApiClient):
                 "roomType": None,
                 "vertexs": [[x2, y1], [x1, y1], [x1, y2], [x2, y2]],
                 "radius": 0,
-                "tag": None,
+                "tag": f"tag{i}",
                 "relativeRoom": -1,
             })
 

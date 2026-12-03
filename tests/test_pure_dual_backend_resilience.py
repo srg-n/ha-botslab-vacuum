@@ -899,12 +899,18 @@ def test_privacy_safe_diagnostics_logger_redacts_secrets() -> None:
 
 # ---------------------------------------------------------------- 5. Area Cleaning & 2x Repeat Fixes
 def test_area_cleaning_never_becomes_forbidden_zone_and_roundtrips() -> None:
-    """Normal cleaning areas (even with forbidType='all'/'mop') stay clean_zones, never no_go_zones."""
+    """Normal and 2x depth cleaning areas (even with forbidType='all'/'mop') stay clean_zones, never no_go_zones."""
     normal_all = {
         "active": "normal",
         "forbidType": "all",
-        "cleanTimes": 2,
+        "cleanTimes": 1,
         "vertexs": [[100, 200], [100, 400], [300, 400], [300, 200]],
+    }
+    depth_all = {
+        "active": "depth",
+        "forbidType": "all",
+        "cleanTimes": 2,
+        "vertexs": [[150, 250], [150, 450], [350, 450], [350, 250]],
     }
     normal_mop = {
         "active": "normal",
@@ -918,11 +924,13 @@ def test_area_cleaning_never_becomes_forbidden_zone_and_roundtrips() -> None:
     }
 
     assert _map_area_to_ha_zone(normal_all) is None
+    assert _map_area_to_ha_zone(depth_all) is None
     assert _map_area_to_ha_zone(normal_mop) is None
     mapped_forbid = _map_area_to_ha_zone(real_forbid)
     assert mapped_forbid is not None and mapped_forbid["type"] == "forbid"
 
     assert _normalize_no_go_zone(normal_all, 0) == {}
+    assert _normalize_no_go_zone(depth_all, 0) == {}
     assert _normalize_no_go_zone({"type": "clean", "points": [0, 0, 10, 10]}, 0) == {}
     assert _normalize_no_go_zone({"type": "zone", "points": [0, 0, 10, 10]}, 0) == {}
 
@@ -932,6 +940,10 @@ def test_area_cleaning_never_becomes_forbidden_zone_and_roundtrips() -> None:
     assert "type" not in preserved
     assert preserved["cleanTimes"] == 2
 
+    preserved_depth = _ha_zone_to_map_area({"active": "depth", "points": [10, 20, 30, 40]}, 3)
+    assert preserved_depth is not None
+    assert preserved_depth["active"] == "depth"
+
     api = _make_modern_api()
     info = api._build_map_info(
         {
@@ -940,17 +952,17 @@ def test_area_cleaning_never_becomes_forbidden_zone_and_roundtrips() -> None:
             "resolution": 0.05,
             "x_min": -2.5,
             "y_min": -2.5,
-            "area": [normal_all, normal_mop, real_forbid],
+            "area": [normal_all, depth_all, normal_mop, real_forbid],
         }
     )
     assert info is not None
     assert len(info.no_go_zones) == 1
     assert info.no_go_zones[0]["type"] == "forbid"
-    assert len(info.clean_zones) == 2
+    assert len(info.clean_zones) == 3
 
 
 def test_modern_clean_zone_sets_is_attr_on_1_and_repeats_and_wind_mode() -> None:
-    """Modern clean_zone enables isAttrOn=1, sets cleanTimes=repeats, and maps windMode."""
+    """Modern clean_zone sets active='depth' for 2x ('normal' for 1x), isAttrOn=1, cleanTimes, and windMode."""
     api = _make_modern_api()
     client = api
     client.set_fan_speed = AsyncMock()
@@ -973,6 +985,7 @@ def test_modern_clean_zone_sets_is_attr_on_1_and_repeats_and_wind_mode() -> None
     client.invoke_sync = fake_invoke_sync  # type: ignore[method-assign]
     client.wait_async_reply = AsyncMock(return_value=True)
 
+    # 2x clean: firmware expects active="depth" alongside cleanTimes=2
     asyncio.run(
         client.clean_zone(
             "SN_MOD",
@@ -993,11 +1006,29 @@ def test_modern_clean_zone_sets_is_attr_on_1_and_repeats_and_wind_mode() -> None
     assert zones_payload["activeIds"] == [1]
     assert len(zones_payload["zones"]) == 1
     z0 = zones_payload["zones"][0]
-    assert z0["active"] == "normal"
+    assert z0["active"] == "depth"
+    assert z0["mode"] == "default"
+    assert z0["forbidType"] == "all"
     assert z0["cleanTimes"] == 2
     assert z0["windMode"] == "strong"
     assert z0["waterPump"] == 3
 
+    assert invoked_sync == [("StartCleanInZones", {})]
+
+    # 1x clean: firmware expects active="normal"
+    invoked_async.clear()
+    invoked_sync.clear()
+    asyncio.run(
+        client.clean_zone(
+            "SN_MOD",
+            "pk1",
+            [[100.0, 200.0, 500.0, 600.0]],
+            repeat_times=1,
+        )
+    )
+    zones_payload_1x = json.loads(invoked_async[0][1]["ZonesList"])
+    assert zones_payload_1x["zones"][0]["active"] == "normal"
+    assert zones_payload_1x["zones"][0]["cleanTimes"] == 1
     assert invoked_sync == [("StartCleanInZones", {})]
 
 

@@ -6,10 +6,14 @@ import {
 } from '../cleaningHelpers';
 
 describe('resolveZoneKind', () => {
-  it('ignores normal cleaning zones even when forbidType is set', () => {
+  it('ignores normal and 2x depth cleaning zones even when forbidType is set', () => {
     expect(resolveZoneKind({ active: 'normal', forbidType: 'all', points: [0, 0, 10, 10] })).toBeNull();
+    expect(resolveZoneKind({ active: 'depth', forbidType: 'all', points: [0, 0, 10, 10] })).toBeNull();
     expect(resolveZoneKind({ active: 'normal', forbidType: 'mop', points: [0, 0, 10, 10] })).toBeNull();
+    expect(resolveZoneKind({ active: 'depth_circle', forbidType: 'all', points: [0, 0, 10, 10] })).toBeNull();
+    expect(resolveZoneKind({ active: 'depth_poly', forbidType: 'all', points: [0, 0, 10, 10] })).toBeNull();
     expect(resolveZoneKind({ type: 'normal', points: [0, 0, 10, 10] })).toBeNull();
+    expect(resolveZoneKind({ type: 'depth', points: [0, 0, 10, 10] })).toBeNull();
     expect(resolveZoneKind({ type: 'clean', points: [0, 0, 10, 10] })).toBeNull();
     expect(resolveZoneKind({ type: 'zone', points: [0, 0, 10, 10] })).toBeNull();
   });
