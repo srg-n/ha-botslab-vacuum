@@ -13,8 +13,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     CARPET_MODES,
-    INT_TO_WATER_LEVEL,
+    INT_TO_PADWETNESS,
     MOP_MODES,
+    WATER_LEVEL_MEDIUM,
     WATER_LEVELS,
 )
 from .coordinator import BotslabVacuumCoordinator
@@ -37,7 +38,7 @@ SELECT_DESCRIPTIONS: tuple[BotslabSelectEntityDescription, ...] = (
         translation_key="water_level",
         icon="mdi:water",
         options=WATER_LEVELS,
-        current_fn=lambda dev: INT_TO_WATER_LEVEL.get(dev.water_level, "low"),
+        current_fn=lambda dev: INT_TO_PADWETNESS.get(dev.water_level, WATER_LEVEL_MEDIUM),
         select_fn=lambda coord, dev, option: coord.api.set_water_level(
             dev.device_name, dev.product_key, option
         ),

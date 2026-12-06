@@ -36,6 +36,7 @@ from .const import (
     FAN_SPEED_TO_MODE,
     FAN_SPEEDS_HA_TO_360,
     MOP_MODE_TO_INT,
+    PADWETNESS_TO_INT,
     PROP_CARPET_MODE,
     PROP_CHILD_LOCK,
     PROP_NOT_DISTURB,
@@ -2212,7 +2213,9 @@ class BotslabModernClient(BotslabBaseApiClient):
 
     async def set_water_level(self, sn: str, product_key: str, level: str | int) -> None:
         """Set pad wetness / water pump flow rate."""
-        val = WATER_LEVEL_TO_INT.get(str(level).lower(), int(level) if str(level).isdigit() else 2)
+        val = PADWETNESS_TO_INT.get(
+            str(level).lower(), int(level) if str(level).isdigit() else 3
+        )
         try:
             await self.set_desired_property(sn, product_key, "PadWetness", val)
         except Exception as err:
@@ -2223,8 +2226,8 @@ class BotslabModernClient(BotslabBaseApiClient):
             await self.invoke_sync(sn, product_key, "SetPadWetness", {"PadWetness": val})
 
     async def set_mop_mode(self, sn: str, product_key: str, mode: str | int) -> None:
-        """Set mop mode switching (0: Vacuum & Mop, 1: Vacuum Only, 2: Mop Only)."""
-        val = MOP_MODE_TO_INT.get(str(mode).lower(), int(mode) if str(mode).isdigit() else 0)
+        """Set mop mode switching (0: Vacuum Only, 1: Vacuum & Mop, 2: Mop Only)."""
+        val = MOP_MODE_TO_INT.get(str(mode).lower(), int(mode) if str(mode).isdigit() else 1)
         try:
             await self.set_desired_property(sn, product_key, "MopModeSwitching", val)
         except Exception as err:

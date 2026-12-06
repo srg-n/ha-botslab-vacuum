@@ -378,6 +378,22 @@ INT_TO_WATER_LEVEL: Final[dict[int, str]] = {
     3: WATER_LEVEL_HIGH,
 }
 
+# Global ``PadWetness`` property, verified against the official Botslab app on
+# an S8 Plus (issue #2). The raw values are not ordered by strength:
+# 1 = high, 2 = low, 3 = medium. Kept separate from WATER_LEVEL_TO_INT, which
+# is the per-room ``waterPump`` scale and has not been verified yet.
+PADWETNESS_TO_INT: Final[dict[str, int]] = {
+    WATER_LEVEL_HIGH: 1,
+    WATER_LEVEL_LOW: 2,
+    WATER_LEVEL_MEDIUM: 3,
+}
+
+INT_TO_PADWETNESS: Final[dict[int, str]] = {
+    1: WATER_LEVEL_HIGH,
+    2: WATER_LEVEL_LOW,
+    3: WATER_LEVEL_MEDIUM,
+}
+
 # --- Mop Modes ---
 MOP_MODE_VACUUM_AND_MOP: Final = "vacuum_and_mop"
 MOP_MODE_VACUUM_ONLY: Final = "vacuum_only"
@@ -389,15 +405,17 @@ MOP_MODES: Final[list[str]] = [
     MOP_MODE_MOP_ONLY,
 ]
 
+# Verified against the official Botslab app on an S8 Plus (issue #2):
+# 0 = vacuum only, 1 = vacuum & mop, 2 = mop only.
 MOP_MODE_TO_INT: Final[dict[str, int]] = {
-    MOP_MODE_VACUUM_AND_MOP: 0,
-    MOP_MODE_VACUUM_ONLY: 1,
+    MOP_MODE_VACUUM_AND_MOP: 1,
+    MOP_MODE_VACUUM_ONLY: 0,
     MOP_MODE_MOP_ONLY: 2,
 }
 
 INT_TO_MOP_MODE: Final[dict[int, str]] = {
-    0: MOP_MODE_VACUUM_AND_MOP,
-    1: MOP_MODE_VACUUM_ONLY,
+    0: MOP_MODE_VACUUM_ONLY,
+    1: MOP_MODE_VACUUM_AND_MOP,
     2: MOP_MODE_MOP_ONLY,
 }
 
