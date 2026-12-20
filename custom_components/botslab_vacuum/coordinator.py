@@ -742,11 +742,14 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 fan_speed = MODE_TO_FAN_SPEED.get(suction_level, "standard")
 
             # Mop & Water Settings (preserve explicit 0 when reported)
+            # PadWetness: 1 = high, 2 = low, 3 = medium (see const.PADWETNESS_TO_INT).
+            # MopModeSwitching: 0 = vacuum only, 1 = vacuum & mop, 2 = mop only.
             raw_water = props.get("PadWetness")
-            if raw_water is None:
+            if raw_water in (None, ""):
                 raw_water = props.get("water_level")
-            water_level_int = _safe_int(raw_water, 1) if raw_water is not None else 1
-            mop_mode_int = _safe_int(props.get("MopModeSwitching"), 0)
+            water_level_int = _safe_int(raw_water, 3) if raw_water not in (None, "") else 3
+            raw_mop_mode = props.get("MopModeSwitching")
+            mop_mode_int = _safe_int(raw_mop_mode, 1) if raw_mop_mode not in (None, "") else 1
             mop_mode_str = INT_TO_MOP_MODE.get(mop_mode_int, "vacuum_and_mop")
             if "MoppingPadInstalled" in props and props["MoppingPadInstalled"] is not None:
                 try:
