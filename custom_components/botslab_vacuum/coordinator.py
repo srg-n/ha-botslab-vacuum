@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 import json
 import logging
@@ -32,8 +32,6 @@ from .const import (
     CONF_QID,
     CONF_REGION,
     CONF_T,
-    DEFAULT_POLL_INTERVAL_ACTIVE,
-    DEFAULT_POLL_INTERVAL_IDLE,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     FAN_SPEEDS_360_TO_HA,
@@ -66,6 +64,44 @@ from .models import (
 )
 from .qpush import BotslabChinaQPush, BotslabQPush
 from .quc_login import BotslabAuthError, async_login
+from .routine_store import BotslabRoutineStore
+
+_STALE_DEVICE_REMOVAL_THRESHOLD = 3
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    """Convert value to int without raising on malformed telemetry."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(float(value))
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    """Convert value to float without raising on malformed telemetry."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        val = float(value)
+        return val if math.isfinite(val) else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_json_dict(raw: Any) -> dict[str, Any]:
+    """Parse a JSON string or dict into a dict without raising on malformed input."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except (ValueError, TypeError):
+            pass
+    return {}
 
 _LOGGER = logging.getLogger(__name__)
 _DIAGNOSTIC_LOGGER = logging.getLogger(f"custom_components.{DOMAIN}.diagnostics")
@@ -436,6 +472,7 @@ class BotslabRuntimeData:
     coordinator: BotslabVacuumCoordinator
     qpush: BotslabQPush | BotslabChinaQPush | None = None
     qpush_task: asyncio.Task[None] | None = None
+    applied_options: dict[str, Any] = field(default_factory=dict)
 
 
 def _decode_room_name(raw_name: str) -> str:
@@ -560,15 +597,19 @@ def _areas_for_write(
 def _set_device_areas(dev: Any, zones: list[dict[str, Any]]) -> None:
     """Publish a locally acknowledged area list on the device and its map info.
 
-    Both the vacuum and the camera entity expose ``no_go_zones``; updating both keeps the
-    map card consistent until the robot re-uploads its map package.
+    Both the vacuum and the camera entity expose ``no_go_zones``; replacing
+    ``map_info`` with a shallow copy keeps the API cache's cloud state intact
+    for reconciliation until the robot re-uploads its map package.
     """
     if dev is None:
         return
     dev.no_go_zones = list(zones)
     map_info = getattr(dev, "map_info", None)
     if map_info is not None:
-        map_info.no_go_zones = list(zones)
+        try:
+            dev.map_info = replace(map_info, no_go_zones=list(zones))
+        except TypeError:
+            map_info.no_go_zones = list(zones)
 
 
 class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevice]]):
@@ -579,10 +620,20 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         hass: HomeAssistant,
         entry: ConfigEntry,
         api: BotslabVacuumApi,
-        poll_interval_active: int = DEFAULT_POLL_INTERVAL_ACTIVE,
-        poll_interval_idle: int = DEFAULT_POLL_INTERVAL_IDLE,
+        poll_interval_active: int | None = None,
+        poll_interval_idle: int | None = None,
         enable_map: bool = True,
     ) -> None:
+        active_interval = (
+            int(poll_interval_active)
+            if poll_interval_active is not None
+            else ACTIVE_SCAN_INTERVAL
+        )
+        idle_interval = (
+            int(poll_interval_idle)
+            if poll_interval_idle is not None
+            else DEFAULT_SCAN_INTERVAL
+        )
         # Start with active interval until first refresh determines robot state
         try:
             super().__init__(
@@ -590,21 +641,24 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 _LOGGER,
                 config_entry=entry,
                 name=DOMAIN,
-                update_interval=timedelta(seconds=poll_interval_active),
+                update_interval=timedelta(seconds=active_interval),
             )
         except TypeError:
             super().__init__(
                 hass,
                 _LOGGER,
                 name=DOMAIN,
-                update_interval=timedelta(seconds=poll_interval_active),
+                update_interval=timedelta(seconds=active_interval),
             )
         self.entry = entry
         self.api = api
         self.api.session_refresher = self.ensure_valid_session
-        self.poll_interval_active = poll_interval_active
-        self.poll_interval_idle = poll_interval_idle
+        self.poll_interval_active = active_interval
+        self.poll_interval_idle = idle_interval
         self.enable_map = enable_map
+        self._routine_store = BotslabRoutineStore(hass, entry)
+        self._fired_routine_slots: dict[str, set[int]] = {}
+        self._missing_device_counts: dict[str, int] = {}
         self._rooms_cache: dict[str, list[BotslabRoom]] = {}
         self._map_cache: dict[str, bytes] = {}
         self._last_rendered_pose: dict[str, list[float] | None] = {}
@@ -659,7 +713,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             self.hass,
             DOMAIN,
             f"reauth_required_{self.entry.entry_id}",
-            is_fixable=True,
+            is_fixable=False,
             issue_domain=DOMAIN,
             severity=IssueSeverity.ERROR,
             translation_key="reauth_required",
@@ -667,13 +721,46 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             data={"entry_id": self.entry.entry_id},
         )
 
-    def _cancel_background_watches(self) -> None:
+    def _cancel_background_watches(self) -> list[asyncio.Task[Any]]:
         """Cancel any active burst-poll or map-watch background tasks."""
         tasks = list(self._burst_poll_tasks.values())
         self._burst_poll_tasks.clear()
+        cancelled: list[asyncio.Task[Any]] = []
         for task in tasks:
             if task and not task.done():
                 task.cancel()
+                cancelled.append(task)
+        return cancelled
+
+    def _prune_device_caches(self, sn: str) -> None:
+        """Drop all per-device cached state when a robot is permanently removed."""
+        for attr in (
+            "_rooms_cache",
+            "_map_cache",
+            "_last_rendered_pose",
+            "_last_map_sync_time",
+            "_firmware_cache",
+            "_cleaning_paths",
+            "_last_clean_status",
+            "_map_version",
+            "_saved_carpets",
+            "_multi_maps_cache",
+            "_saved_no_go_zones",
+            "_synced_map_on_boot",
+            "_last_map_id",
+            "_pending_area_writes",
+            "_active_room_order",
+            "_missing_device_counts",
+        ):
+            cache = getattr(self, attr, None)
+            if isinstance(cache, dict):
+                cache.pop(sn, None)
+        for key in (sn, f"map_{sn}"):
+            task = self._burst_poll_tasks.pop(key, None)
+            if task and not task.done():
+                task.cancel()
+        if hasattr(self.api, "clear_map_cache"):
+            self.api.clear_map_cache(sn)
 
     async def ensure_valid_session(self, force_refresh: bool = False) -> None:
         """Ensure API has a valid session id and push alias, re-authenticating if necessary."""
@@ -760,6 +847,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             if not sn:
                 continue
 
+            props_fetch_failed = False
             try:
                 props, _ = await self.api.get_property_extended(sn, pk)
             except BotslabAuthError as auth_err:
@@ -771,9 +859,23 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 except Exception as retry_err:
                     _LOGGER.warning("Could not fetch properties for %s after session refresh: %s", sn, retry_err)
                     props = {}
+                    props_fetch_failed = True
             except Exception as err:
                 _LOGGER.warning("Could not fetch properties for %s: %s", sn, err)
                 props = {}
+                props_fetch_failed = True
+
+            prev_dev = (self.data or {}).get(sn)
+            if props_fetch_failed and prev_dev is not None:
+                # Preserve the last known good snapshot on transient property errors so
+                # TOTAL_INCREASING sensors never drop to 0 and active cleaning trails /
+                # room queues are not wiped mid-session.
+                device_map[sn] = replace(
+                    prev_dev,
+                    online=bool(d.get("online", prev_dev.online)),
+                    raw=d,
+                )
+                continue
 
             # Fetch/cache firmware version for modern Botslab devices
             if (
@@ -821,28 +923,33 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                         continue
 
             # Clean time & area
-            clean_time = int(
-                props.get("TEST_CleaningTime", props.get("clean_time", props.get("clean_duration", 0)))
-                or 0
+            clean_time = _safe_int(
+                props.get("TEST_CleaningTime", props.get("clean_time", props.get("clean_duration", 0))),
+                0,
             )
-            clean_area = float(
-                props.get("CleaningArea", props.get("clean_area", props.get("sweep_area", 0.0)))
-                or 0.0
+            clean_area = _safe_float(
+                props.get("CleaningArea", props.get("clean_area", props.get("sweep_area", 0.0))),
+                0.0,
             )
 
-            # Fan speed / Suction mode
+            # Fan speed / Suction mode (preserve explicit 0 = quiet!)
             if "workNoisy" in props and props["workNoisy"] in FAN_SPEEDS_360_TO_HA:
                 fan_speed = FAN_SPEEDS_360_TO_HA[props["workNoisy"]]
             else:
-                suction_level = int(
-                    props.get("SuctionPowLevel", props.get("suction_pow_level", props.get("fan_speed", 2)))
-                    or 2
-                )
+                raw_suction = None
+                for fkey in ("SuctionPowLevel", "suction_pow_level", "fan_speed"):
+                    if fkey in props and props[fkey] is not None:
+                        raw_suction = props[fkey]
+                        break
+                suction_level = _safe_int(raw_suction, 1) if raw_suction is not None else 1
                 fan_speed = MODE_TO_FAN_SPEED.get(suction_level, "standard")
 
-            # Mop & Water Settings
-            water_level_int = int(props.get("PadWetness") or props.get("water_level") or 1)
-            mop_mode_int = int(props.get("MopModeSwitching", 0) or 0)
+            # Mop & Water Settings (preserve explicit 0 when reported)
+            raw_water = props.get("PadWetness")
+            if raw_water is None:
+                raw_water = props.get("water_level")
+            water_level_int = _safe_int(raw_water, 1) if raw_water is not None else 1
+            mop_mode_int = _safe_int(props.get("MopModeSwitching"), 0)
             mop_mode_str = INT_TO_MOP_MODE.get(mop_mode_int, "vacuum_and_mop")
             if "MoppingPadInstalled" in props and props["MoppingPadInstalled"] is not None:
                 try:
@@ -863,16 +970,17 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 mop_installed = None
             water_tank_installed = bool(props.get("WaterTankInstalled", True))
 
-            # Hardware toggles
+            # Hardware toggles (preserve explicit 0 = muted volume!)
             auto_boost = bool(props.get("AutoBoost", True))
             button_backlight = bool(props.get("ButtonBacklight", True))
             collision_protection = bool(props.get("CollisionProtection", False))
-            volume_level = int(props.get("VolumeLevel", 80) or 80)
+            raw_volume = props.get("VolumeLevel")
+            volume_level = _safe_int(raw_volume, 80) if raw_volume is not None else 80
 
             # Lifetime Metrics & Telemetry
-            total_area = float(props.get("TotalCleaningArea", 0.0) or 0.0)
-            total_time = int(props.get("TotalCleaningTime", 0) or 0)
-            tasks_count = int(props.get("TasksTotalCount", 0) or 0)
+            total_area = _safe_float(props.get("TotalCleaningArea"), 0.0)
+            total_time = _safe_int(props.get("TotalCleaningTime"), 0)
+            tasks_count = _safe_int(props.get("TasksTotalCount"), 0)
             clean_sub_status = props.get("CleanSubStatus")
             current_loc = props.get("CurrentLocation")
             err_code, err_msg = _extract_error_info(props)
@@ -894,10 +1002,12 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             if isinstance(current_loc, (list, tuple)):
                 current_loc = list(current_loc)
                 if len(current_loc) >= 2:
-                    robot_pose = [float(x) for x in current_loc]
+                    try:
+                        robot_pose = [float(x) for x in current_loc]
+                    except (ValueError, TypeError):
+                        robot_pose = None
 
-            raw_oss = props.get("MapPkgOssInfo")
-            oss_dict = json.loads(raw_oss) if isinstance(raw_oss, str) else (raw_oss or {})
+            oss_dict = _safe_json_dict(props.get("MapPkgOssInfo"))
             clean_id = str(oss_dict.get("CleanID", "")).strip()
             raw_map_id = str(oss_dict.get("MapID", "")).strip()
             if self.api.is_legacy_360:
@@ -1311,14 +1421,16 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                     self._saved_no_go_zones[sn] = cloud_zones
                     self._pending_area_writes.pop(sn, None)
 
-            active_no_go = list(
-                self._saved_no_go_zones.get(sn)
-                or [
+            if sn in self._saved_no_go_zones:
+                # Explicitly preserve an empty [] list (e.g. after clearing all zones)
+                # rather than falling back to stale cloud_no_go via falsy ``or``.
+                active_no_go = list(self._saved_no_go_zones[sn])
+            else:
+                active_no_go = [
                     norm
                     for i, z in enumerate(cloud_no_go)
                     if (norm := _normalize_no_go_zone(z, i))
                 ]
-            )
 
             if dev_map_info is not None and sn in self._pending_area_writes:
                 # Keep the vacuum and camera attributes consistent with the acknowledged
@@ -1420,11 +1532,13 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
 
         # Two-stage dynamic polling interval & map sync keepalive watchdog
         now = time.time()
-        any_active = any(d.status in ACTIVE_STATUSES for d in device_map.values())
+        any_active = any(
+            d.online and d.status in ACTIVE_STATUSES for d in device_map.values()
+        )
         if any_active:
-            self.update_interval = timedelta(seconds=ACTIVE_SCAN_INTERVAL)
+            self.update_interval = timedelta(seconds=self.poll_interval_active)
         else:
-            self.update_interval = timedelta(seconds=DEFAULT_SCAN_INTERVAL)
+            self.update_interval = timedelta(seconds=self.poll_interval_idle)
 
         if any_active != self._last_active_state:
             self._last_active_state = any_active
@@ -1437,7 +1551,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
 
         for sn, dev in device_map.items():
             pk = dev.product_key
-            if dev.status == STATUS_CLEANING:
+            if self.enable_map and dev.online and dev.status == STATUS_CLEANING:
                 last_sync = self._last_map_sync_time.get(sn, 0.0)
                 if now - last_sync >= MAP_SYNC_KEEPALIVE_INTERVAL:
                     try:
@@ -1463,20 +1577,39 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                         _LOGGER.debug("Failed sending stop map sync for %s: %s", sn, err)
                     self._last_map_sync_time[sn] = 0.0
 
-        # Remove stale devices from device registry
-        try:
-            device_registry = dr.async_get(self.hass)
-            entry_devices = dr.async_entries_for_config_entry(
-                device_registry, self.entry.entry_id
-            )
-            for dev_entry in entry_devices:
-                for domain, sn in dev_entry.identifiers:
-                    if domain == DOMAIN and sn not in device_map:
-                        _LOGGER.info("Removing stale device %s from device registry", sn)
-                        device_registry.async_remove_device(dev_entry.id)
-                        break
-        except Exception as err:
-            _LOGGER.debug("Device registry cleanup skipped: %s", err)
+        # Reset missing counters for all present devices
+        missing_counts = getattr(self, "_missing_device_counts", None)
+        if isinstance(missing_counts, dict):
+            for present_sn in device_map:
+                missing_counts.pop(present_sn, None)
+
+        # Remove stale devices only after consecutive non-empty cloud polls omit them
+        if device_map:
+            try:
+                device_registry = dr.async_get(self.hass)
+                entry_devices = dr.async_entries_for_config_entry(
+                    device_registry, self.entry.entry_id
+                )
+                for dev_entry in entry_devices:
+                    for domain, sn in dev_entry.identifiers:
+                        if domain == DOMAIN and sn not in device_map:
+                            if isinstance(missing_counts, dict):
+                                count = missing_counts.get(sn, 0) + 1
+                                missing_counts[sn] = count
+                                if count < _STALE_DEVICE_REMOVAL_THRESHOLD:
+                                    _LOGGER.debug(
+                                        "Device %s omitted from cloud list (%d/%d); deferring removal",
+                                        sn,
+                                        count,
+                                        _STALE_DEVICE_REMOVAL_THRESHOLD,
+                                    )
+                                    break
+                            _LOGGER.info("Removing stale device %s from device registry", sn)
+                            device_registry.async_remove_device(dev_entry.id)
+                            self._prune_device_caches(sn)
+                            break
+            except Exception as err:
+                _LOGGER.debug("Device registry cleanup skipped: %s", err)
 
         return device_map
 
@@ -1618,7 +1751,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             except Exception as err:
                 _LOGGER.debug("State transition watch error for %s: %s", sn, err)
             finally:
-                self._burst_poll_tasks.pop(sn, None)
+                if self._burst_poll_tasks.get(sn) is asyncio.current_task():
+                    self._burst_poll_tasks.pop(sn, None)
 
         self._burst_poll_tasks[sn] = self.hass.async_create_task(
             _loop(), name=f"watch_state_{sn}"
@@ -1678,15 +1812,23 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             except Exception as err:
                 _LOGGER.debug("Map update watch error for %s: %s", sn, err)
             finally:
-                self._burst_poll_tasks.pop(task_key, None)
+                if self._burst_poll_tasks.get(task_key) is asyncio.current_task():
+                    self._burst_poll_tasks.pop(task_key, None)
 
         self._burst_poll_tasks[task_key] = self.hass.async_create_task(
             _loop(), name=f"watch_map_{sn}"
         )
 
     async def async_shutdown(self) -> None:
-        """Cancel any pending background burst-poll / map-watch tasks on unload."""
-        self._cancel_background_watches()
+        """Cancel and await pending background tasks and run base coordinator shutdown."""
+        cancelled = self._cancel_background_watches()
+        if cancelled:
+            await asyncio.gather(*cancelled, return_exceptions=True)
+        super_shutdown = getattr(super(), "async_shutdown", None)
+        if callable(super_shutdown):
+            res = super_shutdown()
+            if asyncio.iscoroutine(res):
+                await res
 
     async def async_sync_map(self, sn: str, duration: int = 60) -> None:
         """Force the vacuum to upload a fresh map package and refresh the cached render."""
@@ -1700,16 +1842,39 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         await self.async_request_refresh()
         self.watch_map_update(sn)
 
+    async def async_load_routines(self) -> list[dict[str, Any]]:
+        """Load persisted routines from HA Store (migrating legacy options if present)."""
+        return await self._routine_store.async_load()
+
+    def claim_routine_run(self, slot_idx: int, minute_key: str) -> bool:
+        """Return True once per (slot_idx, minute_key) to prevent DST duplicate runs."""
+        fired = self._fired_routine_slots
+        # Prune stale minute buckets so the dict stays tiny.
+        for old_key in [k for k in fired if k != minute_key]:
+            fired.pop(old_key, None)
+        bucket = fired.setdefault(minute_key, set())
+        if slot_idx in bucket:
+            return False
+        bucket.add(slot_idx)
+        return True
+
     @property
     def routines(self) -> list[dict[str, Any]]:
-        """Return list of saved cleaning routines from config entry options."""
+        """Return list of saved cleaning routines from persistent store."""
+        store = getattr(self, "_routine_store", None)
+        if store is not None:
+            return store.routines
         return list(self.entry.options.get("routines", []))
 
     async def save_routines(self, routines: list[dict[str, Any]]) -> None:
-        """Persist updated routines to config entry options."""
-        self.hass.config_entries.async_update_entry(
-            self.entry, options={**self.entry.options, "routines": routines}
-        )
+        """Persist updated routines to HA Store without reloading the integration."""
+        store = getattr(self, "_routine_store", None)
+        if store is not None:
+            await store.async_save(routines)
+        else:
+            self.hass.config_entries.async_update_entry(
+                self.entry, options={**self.entry.options, "routines": routines}
+            )
         self.async_update_listeners()
 
     async def async_run_routine(self, routine: dict[str, Any]) -> None:
@@ -1717,13 +1882,18 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         suction = routine.get("suction")
         passes = int(routine.get("passes") or 1)
         room_ids = [str(x) for x in (routine.get("room_ids") or [])]
-        first_dev = next(iter(self.data.values()), None) if self.data else None
-        if not first_dev:
+        target_sn = str(routine.get("device_sn") or "").strip()
+        target_dev = (
+            self.data.get(target_sn)
+            if (self.data and target_sn)
+            else (next(iter(self.data.values()), None) if self.data else None)
+        )
+        if not target_dev:
             _LOGGER.warning("No vacuum available to run routine")
             return
-        sn = first_dev.device_name
-        pk = first_dev.product_key
-        initial_status = first_dev.status
+        sn = target_dev.device_name
+        pk = target_dev.product_key
+        initial_status = target_dev.status
         if room_ids:
             await self.api.clean_rooms(
                 sn=sn,
@@ -1843,6 +2013,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                     self._pending_area_writes[sn] = (
                         time.time() + AREA_WRITE_GRACE_SECONDS
                     )
+                    self.clear_map_cache(sn)
                     _set_device_areas(dev, written)
                 except Exception as err:
                     _LOGGER.debug("Failed to bridge carpets into no-go zones for %s: %s", sn, err)
@@ -1886,6 +2057,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                     self._pending_area_writes[sn] = (
                         time.time() + AREA_WRITE_GRACE_SECONDS
                     )
+                    self.clear_map_cache(sn)
                     _set_device_areas(dev, written)
                 except Exception as err:
                     _LOGGER.debug("Failed to clear bridged carpets on robot for %s: %s", sn, err)

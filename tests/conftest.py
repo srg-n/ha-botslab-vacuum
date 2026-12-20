@@ -149,11 +149,26 @@ except ModuleNotFoundError:
             self.update_interval = update_interval
             self.update_method = update_method
             self.data = None
+        async def async_shutdown(self) -> None:
+            return None
     class UpdateFailed(Exception):
         pass
     homeassistant.helpers.update_coordinator.CoordinatorEntity = CoordinatorEntity
     homeassistant.helpers.update_coordinator.DataUpdateCoordinator = DataUpdateCoordinator
     homeassistant.helpers.update_coordinator.UpdateFailed = UpdateFailed
+
+    import homeassistant.helpers.storage
+    class _StubStore:
+        def __init__(self, hass, version, key, **kwargs):
+            self.hass = hass
+            self.version = version
+            self.key = key
+            self._data = None
+        async def async_load(self):
+            return self._data
+        async def async_save(self, data):
+            self._data = data
+    homeassistant.helpers.storage.Store = _StubStore
 
     import homeassistant.components.vacuum
     class StateVacuumEntity:

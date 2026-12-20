@@ -67,8 +67,6 @@ from .const import (
     CONF_QID,
     CONF_REGION,
     CONF_T,
-    DEFAULT_POLL_INTERVAL_ACTIVE,
-    DEFAULT_POLL_INTERVAL_IDLE,
     DEFAULT_REGION,
     DOMAIN,
     PLATFORMS,
@@ -104,10 +102,20 @@ from .const import (
 from .coordinator import BotslabRuntimeData, BotslabVacuumCoordinator
 from .models import floor_map_entries
 from .qpush import BotslabChinaQPush, BotslabQPush
+from .routine_store import normalize_routine_time
 
 _LOGGER = logging.getLogger(__name__)
 
 BotslabConfigEntry: TypeAlias = "ConfigEntry[BotslabRuntimeData]"
+
+# Only changes to these option keys require reloading the config entry.
+# Updating entry.data (such as persisting refreshed Q/T auth tokens) or
+# cleaning legacy option keys must NOT trigger a full mid-poll reload.
+_RELOAD_OPTION_KEYS: tuple[str, ...] = (
+    CONF_POLL_INTERVAL_ACTIVE,
+    CONF_POLL_INTERVAL_IDLE,
+    CONF_ENABLE_MAP,
+)
 
 # Shared target selector fields so services work with entity_id, device_id, and area_id
 _TARGET_SCHEMA_FIELDS: dict[Any, Any] = {
@@ -194,18 +202,38 @@ async def _run_due_routines(
     """Evaluate and run scheduled HA-driven routines matching current time."""
     day = (now.weekday() + 1) % 7  # 0=Sunday .. 6=Saturday
     hhmm = now.strftime("%H:%M")
-    for r in coordinator.routines:
-        if not r.get("active") or r.get("time") != hhmm:
+    minute_key = now.strftime("%Y-%m-%d %H:%M")
+    devices = coordinator.data or {}
+
+    for idx, r in enumerate(coordinator.routines):
+        if not r.get("active") or normalize_routine_time(r.get("time")) != hhmm:
             continue
         days = r.get("days") or []
         if days and day not in days:
             continue
-        if any(d.status in ACTIVE_STATUSES for d in coordinator.data.values()):
-            _LOGGER.info("Botslab routine '%s' skipped: vacuum is already active", hhmm)
+        # Prevent duplicate execution in the same wall-clock minute (e.g. DST fall-back)
+        if not coordinator.claim_routine_run(idx, minute_key):
+            continue
+        target_sn = str(r.get("device_sn") or "").strip()
+        target_dev = devices.get(target_sn) if target_sn else next(iter(devices.values()), None)
+        if target_dev is None:
+            _LOGGER.warning("Botslab routine '%s' skipped: target vacuum unavailable", hhmm)
+            continue
+        if target_dev.status in ACTIVE_STATUSES:
+            _LOGGER.info(
+                "Botslab routine '%s' skipped: vacuum %s is already active",
+                hhmm,
+                target_dev.device_name,
+            )
             continue
         try:
             await coordinator.async_run_routine(r)
-            _LOGGER.info("Botslab routine fired at %s (rooms=%s)", hhmm, r.get("room_ids"))
+            _LOGGER.info(
+                "Botslab routine fired at %s for %s (rooms=%s)",
+                hhmm,
+                target_dev.device_name,
+                r.get("room_ids"),
+            )
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Botslab routine run failed: %s", err)
 
@@ -344,11 +372,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> b
 
     poll_interval_active = entry.options.get(
         CONF_POLL_INTERVAL_ACTIVE,
-        entry.data.get(CONF_POLL_INTERVAL_ACTIVE, DEFAULT_POLL_INTERVAL_ACTIVE),
+        entry.data.get(CONF_POLL_INTERVAL_ACTIVE),
     )
     poll_interval_idle = entry.options.get(
         CONF_POLL_INTERVAL_IDLE,
-        entry.data.get(CONF_POLL_INTERVAL_IDLE, DEFAULT_POLL_INTERVAL_IDLE),
+        entry.data.get(CONF_POLL_INTERVAL_IDLE),
     )
     enable_map = entry.options.get(
         CONF_ENABLE_MAP, entry.data.get(CONF_ENABLE_MAP, True)
@@ -373,8 +401,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> b
         enable_map=enable_map,
     )
 
+    # Load routines from HA Store (and migrate any legacy entry.options["routines"])
+    # before exposing runtime_data and setting up platforms.
+    await coordinator.async_load_routines()
+
     # Initial data load
     await coordinator.async_config_entry_first_refresh()
+
+    applied_options = {k: entry.options.get(k) for k in _RELOAD_OPTION_KEYS}
+
+    # Platforms read their shared objects from here instead of hass.data.
+    entry.runtime_data = BotslabRuntimeData(
+        api=api,
+        coordinator=coordinator,
+        applied_options=applied_options,
+    )
+
+    # Register platforms BEFORE launching background QPush listener so a
+    # platform setup error cannot leak an orphaned push task.
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Launch real-time push socket listener in background
     qpush: BotslabQPush | BotslabChinaQPush | None = None
@@ -401,16 +446,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> b
             qpush.run(), name=f"qpush_{entry.entry_id}"
         )
 
-    # Platforms read their shared objects from here instead of hass.data.
-    entry.runtime_data = BotslabRuntimeData(
-        api=api,
-        coordinator=coordinator,
-        qpush=qpush,
-        qpush_task=qpush_task,
-    )
-
-    # Register platforms
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.runtime_data.qpush = qpush
+    entry.runtime_data.qpush_task = qpush_task
 
     # HA-driven routine runner: evaluate once every minute
     @callback
@@ -419,15 +456,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> b
 
     entry.async_on_unload(async_track_time_change(hass, _tick, second=0))
 
-    # Reload when the user changes options so polling intervals and the map
-    # toggle take effect without restarting Home Assistant.
+    # Reload only when reload-relevant options change (polling intervals / enable_map).
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     return True
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: BotslabConfigEntry) -> None:
-    """Reload the entry after its options changed."""
+    """Reload the entry only when reload-relevant options actually changed."""
+    runtime: BotslabRuntimeData | None = getattr(entry, "runtime_data", None)
+    current = {k: entry.options.get(k) for k in _RELOAD_OPTION_KEYS}
+    if runtime is not None and runtime.applied_options == current:
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -443,6 +483,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> 
                 await runtime.qpush.stop()
             if runtime.qpush_task and not runtime.qpush_task.done():
                 runtime.qpush_task.cancel()
+                await asyncio.gather(runtime.qpush_task, return_exceptions=True)
         entry.runtime_data = None
 
     return unload_ok
@@ -1043,7 +1084,7 @@ def _register_services(hass: HomeAssistant) -> None:
             await coordinator.async_clear_no_go_zones(dev.device_name, zone_type="mop")
 
     async def handle_set_schedule(call: ServiceCall) -> None:
-        time_str = call.data[ATTR_TIME]
+        time_str = normalize_routine_time(call.data[ATTR_TIME])
         days = call.data[ATTR_DAYS]
         room_ids = call.data.get(ATTR_ROOM_IDS, [])
         suction = call.data.get(ATTR_SUCTION, "auto")
@@ -1051,16 +1092,23 @@ def _register_services(hass: HomeAssistant) -> None:
         active = call.data.get(ATTR_ACTIVE, True)
         slot = call.data.get(ATTR_SLOT, -1)
 
-        routine = {
-            "time": time_str,
-            "days": [int(d) for d in (days or [])],
-            "room_ids": [str(r) for r in (room_ids or [])],
-            "suction": suction,
-            "passes": 2 if int(passes) == 2 else 1,
-            "active": bool(active),
-        }
-
-        for coordinator, _ in _targets(call):
+        targets = _targets(call)
+        seen_coords: set[int] = set()
+        for coordinator, dev in targets:
+            coord_key = id(coordinator)
+            if coord_key in seen_coords:
+                continue
+            seen_coords.add(coord_key)
+            routine: dict[str, Any] = {
+                "time": time_str,
+                "days": [int(d) for d in (days or [])],
+                "room_ids": [str(r) for r in (room_ids or [])],
+                "suction": suction,
+                "passes": 2 if int(passes) == 2 else 1,
+                "active": bool(active),
+            }
+            if dev is not None and getattr(dev, "device_name", None):
+                routine["device_sn"] = dev.device_name
             routines = list(coordinator.routines)
             if 0 <= slot < len(routines):
                 routines[slot] = routine
@@ -1070,7 +1118,12 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def handle_delete_schedule(call: ServiceCall) -> None:
         slot = int(call.data[ATTR_SLOT])
+        seen_coords: set[int] = set()
         for coordinator, _ in _targets(call):
+            coord_key = id(coordinator)
+            if coord_key in seen_coords:
+                continue
+            seen_coords.add(coord_key)
             routines = list(coordinator.routines)
             if 0 <= slot < len(routines):
                 routines.pop(slot)
@@ -1080,7 +1133,12 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def handle_run_schedule(call: ServiceCall) -> None:
         slot = int(call.data[ATTR_SLOT])
+        seen_coords: set[int] = set()
         for coordinator, _ in _targets(call):
+            coord_key = id(coordinator)
+            if coord_key in seen_coords:
+                continue
+            seen_coords.add(coord_key)
             routines = coordinator.routines
             if 0 <= slot < len(routines):
                 await coordinator.async_run_routine(routines[slot])

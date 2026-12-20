@@ -564,7 +564,13 @@ class BotslabVacuumOptionsFlowHandler(OptionsFlow):
     ) -> ConfigFlowResult:
         """Manage options."""
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            merged = {
+                k: v
+                for k, v in self.config_entry.options.items()
+                if k != "routines"
+            }
+            merged.update(user_input)
+            return self.async_create_entry(title="", data=merged)
 
         options = self.config_entry.options
         defaults = {
@@ -577,7 +583,7 @@ class BotslabVacuumOptionsFlowHandler(OptionsFlow):
             {
                 vol.Optional(CONF_POLL_INTERVAL_ACTIVE): NumberSelector(
                     NumberSelectorConfig(
-                        min=10,
+                        min=5,
                         max=120,
                         step=5,
                         mode=NumberSelectorMode.BOX,
