@@ -11,6 +11,7 @@ interface SuctionPowerSelectorProps {
   fanSpeedList: string[];
   fanSpeed: string;
   cleaning: boolean;
+  hasSuctionEntity?: boolean;
   maxSuctionPower: boolean;
   onSelectSuctionLevel: (entityId: string, value: string) => void;
   onToggleMaxPower: (entityId: string, checked: boolean) => void;
@@ -33,6 +34,7 @@ export function SuctionPowerSelector({
   fanSpeedList,
   fanSpeed,
   cleaning,
+  hasSuctionEntity = true,
   maxSuctionPower,
   onSelectSuctionLevel,
   onToggleMaxPower,
@@ -47,6 +49,7 @@ export function SuctionPowerSelector({
   const [rememberedOptions, setRememberedOptions] = useState<string[]>([]);
   const display = resolveSuctionDisplay({
     cleaning,
+    hasSuctionEntity,
     selectOptions: suctionLevelList,
     attributeList,
     rememberedOptions,

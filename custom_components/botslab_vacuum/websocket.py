@@ -91,6 +91,13 @@ async def ws_get_map_preview(
 ) -> None:
     """Return on-demand cached PNG preview(s) for active and saved floor maps."""
     entity_id = msg[ATTR_ENTITY_ID]
+    user = getattr(connection, "user", None)
+    if user is not None and not getattr(user, "is_admin", False):
+        perms = getattr(user, "permissions", None)
+        if perms is not None and not perms.check_entity(entity_id, "read"):
+            connection.send_error(msg["id"], "unauthorized", "Unauthorized")
+            return
+
     resolved = resolve_device_by_entity_id(hass, entity_id)
     if resolved is None:
         connection.send_error(

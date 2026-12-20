@@ -5,7 +5,6 @@ import { VacuumMap } from '@/components/VacuumMap';
 import { ModeTabs } from '@/components/ModeTabs';
 import { ActionButtons } from '@/components/ActionButtons';
 import { CleaningModeModal } from '@/components/CleaningModeModal';
-import { ShortcutsModal } from '@/components/ShortcutsModal';
 import { SettingsPanel } from '@/components/SettingsPanel';
 import { RoomSelectionDisplay } from '@/components/RoomSelectionDisplay';
 import { Toast } from '@/components/common';
@@ -34,7 +33,6 @@ import {
 } from '@/utils';
 import { isRtlLanguage, resolveChromeLanguage } from '@/i18n';
 import { useEntity, useHass, VacuumCardProvider } from '@/contexts';
-import { CAPABILITY } from '@/constants';
 import type { Hass, HassConfig, RoomsConfig } from '@/types/homeassistant';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { CSSProperties } from 'react';
@@ -48,26 +46,28 @@ function publishedOrAttribute(hass: Hass, entityId: string | undefined, attribut
 
 function CleaningModeControls({
   onClick,
-  onShortcutsClick,
   onRepeatClick,
   repeatCount,
 }: {
   onClick: () => void;
-  onShortcutsClick?: () => void;
   onRepeatClick?: () => void;
   repeatCount: RepeatCount;
 }) {
   const hass = useHass();
   const entity = useEntity();
   const entityIds = useVacuumEntityIds();
+  const cleaningModeEntityId = entityIds.mopMode ?? entityIds.cleaningMode;
 
   return (
     <CleaningModeButton
       cleanGeniusMode={publishedOrAttribute(hass, entityIds.cleangeniusMode, entity.attributes.cleangenius_mode)}
-      cleaningMode={publishedOrAttribute(hass, entityIds.cleaningMode, entity.attributes.cleaning_mode)}
+      cleaningMode={publishedOrAttribute(
+        hass,
+        cleaningModeEntityId,
+        entity.attributes.mop_mode ?? entity.attributes.cleaning_mode
+      )}
       cleangenius={publishedOrAttribute(hass, entityIds.cleangenius, entity.attributes.cleangenius)}
       onClick={onClick}
-      onShortcutsClick={onShortcutsClick}
       onRepeatClick={onRepeatClick}
       repeatCount={repeatCount}
     />
@@ -99,7 +99,6 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
     selectedRooms,
     selectedZones,
     modalOpened,
-    shortcutsModalOpened,
     settingsPanelOpened,
     repeatCount,
     cleanInOrder,
@@ -107,7 +106,6 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
     setSelectedRooms,
     setSelectedZones,
     setModalOpened,
-    setShortcutsModalOpened,
     setSettingsPanelOpened,
     toggleCleanInOrder,
     handleModeChange,
@@ -283,8 +281,6 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
   const handleSettingsClose = useCallback(() => setSettingsPanelOpened(false), [setSettingsPanelOpened]);
   const handleModalOpen = useCallback(() => setModalOpened(true), [setModalOpened]);
   const handleModalClose = useCallback(() => setModalOpened(false), [setModalOpened]);
-  const handleShortcutsOpen = useCallback(() => setShortcutsModalOpened(true), [setShortcutsModalOpened]);
-  const handleShortcutsClose = useCallback(() => setShortcutsModalOpened(false), [setShortcutsModalOpened]);
 
   const handleImageDimensionsChange = useCallback(
     (width: number, height: number, imageToken: string) => {
@@ -309,12 +305,10 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
     );
   }
 
-  const deviceName = config.title || entity.attributes.friendly_name || 'Dreame Vacuum';
+  const deviceName = config.title || entity.attributes.friendly_name || 'Botslab Vacuum';
   const effectiveMode = getEffectiveCleaningMode(entity, selectedMode);
   const mapMaxHeight = typeof config.map_height === 'number' ? `${config.map_height}px` : config.map_height;
 
-  // Check for shortcuts capability
-  const hasShortcuts = (entity.attributes.capabilities ?? []).includes(CAPABILITY.SHORTCUTS);
   const diagnostic = mapDiagnostic({
     hasCamera: Boolean(mapEntityId && hass.states[mapEntityId]),
     imageFailed: mapFloor.imageToken !== null && failedImageToken === mapFloor.imageToken,
@@ -365,7 +359,6 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
           <div className="dreame-vacuum-card__footer">
             <CleaningModeControls
               onClick={handleModalOpen}
-              onShortcutsClick={hasShortcuts ? handleShortcutsOpen : undefined}
               onRepeatClick={cycleRepeatCount}
               repeatCount={repeatCount}
             />
@@ -404,8 +397,6 @@ export function DreameVacuumCard({ hass, config }: DreameVacuumCardProps) {
         </div>
 
         <CleaningModeModal opened={modalOpened} onClose={handleModalClose} />
-
-        <ShortcutsModal opened={shortcutsModalOpened} onClose={handleShortcutsClose} />
 
         <SettingsPanel opened={settingsPanelOpened} onClose={handleSettingsClose} />
 

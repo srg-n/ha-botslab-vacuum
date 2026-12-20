@@ -127,6 +127,22 @@ function time(
   };
 }
 
+function customEntity(
+  platform: EntityPlatform,
+  key: string,
+  labelKey: string,
+  descriptionKey?: string,
+  opts?: Partial<EntityDefinition>
+): EntityDefinition {
+  return {
+    key,
+    platform,
+    labelKey,
+    descriptionKey,
+    ...opts,
+  };
+}
+
 // =============================================================================
 // SECTION DEFINITIONS
 // =============================================================================
@@ -137,7 +153,14 @@ export const QUICK_SETTINGS_SECTION: SectionDefinition = {
   order: 1,
   entities: [
     sw('CHILD_LOCK', 'settings.quick_settings.child_lock', 'settings.quick_settings.child_lock_desc'),
+    customEntity(
+      'switch',
+      'button_backlight',
+      'settings.quick_settings.button_backlight',
+      'settings.quick_settings.button_backlight_desc'
+    ),
     sw('RESUME_CLEANING', 'settings.quick_settings.resume_cleaning', 'settings.quick_settings.resume_cleaning_desc'),
+    customEntity('switch', 'dnd_enabled', 'settings.quick_settings.dnd', 'settings.quick_settings.dnd_desc'),
     sw('DND', 'settings.quick_settings.dnd', 'settings.quick_settings.dnd_desc'),
     time('DND_START', 'settings.quick_settings.dnd_start', undefined, { parentKey: 'dnd' }),
     time('DND_END', 'settings.quick_settings.dnd_end', undefined, { parentKey: 'dnd' }),
@@ -167,6 +190,24 @@ export const QUICK_ACTIONS_SECTION: SectionDefinition = {
   titleKey: 'settings.station_controls.title',
   order: 2,
   entities: [
+    customEntity(
+      'button',
+      'empty_dust_bin',
+      'settings.station_controls.start_auto_empty',
+      'settings.station_controls.start_auto_empty_desc'
+    ),
+    customEntity(
+      'button',
+      'wash_mop',
+      'settings.station_controls.self_clean',
+      'settings.station_controls.self_clean_desc'
+    ),
+    customEntity(
+      'button',
+      'dry_mop',
+      'settings.station_controls.manual_drying',
+      'settings.station_controls.manual_drying_desc'
+    ),
     btn('SELF_CLEAN', 'settings.station_controls.self_clean', 'settings.station_controls.self_clean_desc'),
     btn('MANUAL_DRYING', 'settings.station_controls.manual_drying', 'settings.station_controls.manual_drying_desc'),
     btn(
@@ -205,8 +246,10 @@ export const CARPET_SETTINGS_SECTION: SectionDefinition = {
   entities: [
     sw('CARPET_RECOGNITION', 'settings.carpet.carpet_recognition', 'settings.carpet.carpet_recognition_desc'),
     sw('CARPET_AVOIDANCE', 'settings.carpet.carpet_avoidance', 'settings.carpet.carpet_avoidance_desc'),
+    customEntity('select', 'carpet_mode', 'settings.carpet.cleaning_mode', 'settings.carpet.cleaning_mode_desc'),
     sel('CARPET_CLEANING', 'settings.carpet.cleaning_mode', 'settings.carpet.cleaning_mode_desc'),
     sw('CLEAN_CARPETS_FIRST', 'settings.carpet.clean_carpets_first', 'settings.carpet.clean_carpets_first_desc'),
+    customEntity('switch', 'auto_boost', 'settings.carpet.carpet_boost', 'settings.carpet.carpet_boost_desc'),
     sw('CARPET_BOOST', 'settings.carpet.carpet_boost', 'settings.carpet.carpet_boost_desc'),
     sw('INTENSIVE_CARPET_CLEANING', 'settings.carpet.intensive_cleaning', 'settings.carpet.intensive_cleaning_desc'),
     sw('SIDE_BRUSH_CARPET_ROTATE', 'settings.carpet.side_brush_rotate', 'settings.carpet.side_brush_rotate_desc'),
@@ -220,6 +263,12 @@ export const FLOOR_SETTINGS_SECTION: SectionDefinition = {
   order: 4,
   entities: [
     sw('OBSTACLE_AVOIDANCE', 'settings.floor.obstacle_avoidance', 'settings.floor.obstacle_avoidance_desc'),
+    customEntity(
+      'switch',
+      'collision_protection',
+      'settings.floor.collision_avoidance',
+      'settings.floor.collision_avoidance_desc'
+    ),
     sw('COLLISION_AVOIDANCE', 'settings.floor.collision_avoidance', 'settings.floor.collision_avoidance_desc'),
     sw('AUTO_MOUNT_MOP', 'settings.floor.auto_mount_mop', 'settings.floor.auto_mount_mop_desc'),
     sw('TIGHT_MOPPING', 'settings.floor.tight_mopping', 'settings.floor.tight_mopping_desc'),
@@ -262,7 +311,13 @@ export const VOLUME_SECTION: SectionDefinition = {
   titleKey: 'settings.volume.title',
   order: 6,
   entities: [
+    customEntity('number', 'volume_level', 'settings.volume.volume', undefined, {
+      renderHint: 'volume',
+      min: 0,
+      max: 100,
+    }),
     num('VOLUME', 'settings.volume.volume', undefined, { renderHint: 'volume', min: 0, max: 100 }),
+    customEntity('button', 'locate', 'settings.volume.test_sound', 'settings.volume.test_sound_desc'),
     sw('VOICE_ASSISTANT', 'settings.volume.voice_assistant', 'settings.volume.voice_assistant_desc'),
     sel('VOICE_ASSISTANT_LANGUAGE', 'settings.volume.voice_language', 'settings.volume.voice_language_desc', {
       parentKey: 'voice_assistant',
@@ -391,6 +446,8 @@ export const MAP_SETTINGS_SECTION: SectionDefinition = {
   titleKey: 'settings.map.title',
   order: 9,
   entities: [
+    customEntity('button', 'sync_map', 'settings.map.sync_map', 'settings.map.sync_map_desc'),
+    customEntity('button', 'refresh_rooms', 'settings.map.refresh_rooms', 'settings.map.refresh_rooms_desc'),
     sw('MULTI_FLOOR_MAP', 'settings.map.multi_floor', 'settings.map.multi_floor_desc'),
     sel('MAP_ROTATION', 'settings.map.rotation', 'settings.map.rotation_desc'),
     btn('START_MAPPING', 'settings.map.start_mapping', undefined, { confirm: true }),
@@ -439,10 +496,12 @@ interface CompanionEntityRef {
 
 /** Companion entities rendered outside Settings: cleaning modal and map selector. */
 export const CARD_COMPANION_ENTITIES = {
+  mopMode: { platform: 'select', key: 'mop_mode' },
   cleaningMode: { platform: 'select', key: DREAME_SELECTS.CLEANING_MODE.key },
   cleangeniusMode: { platform: 'select', key: DREAME_SELECTS.CLEANGENIUS_MODE.key },
   cleangenius: { platform: 'select', key: DREAME_SELECTS.CLEANGENIUS.key },
   suctionLevel: { platform: 'select', key: DREAME_SELECTS.SUCTION_LEVEL.key },
+  waterLevel: { platform: 'select', key: 'water_level' },
   waterVolume: { platform: 'select', key: DREAME_SELECTS.WATER_VOLUME.key },
   mopPadHumidity: { platform: 'select', key: DREAME_SELECTS.MOP_PAD_HUMIDITY.key },
   cleaningRoute: { platform: 'select', key: DREAME_SELECTS.CLEANING_ROUTE.key },
@@ -457,10 +516,19 @@ export const CARD_COMPANION_ENTITIES = {
   selectedMap: { platform: 'select', key: DREAME_SELECTS.SELECTED_MAP.key },
 } as const satisfies Record<string, CompanionEntityRef>;
 
+/** Botslab consumable reset buttons already exposed via ConsumablesSection. */
+const CONSUMABLE_RESET_COMPANION_REFS: readonly CompanionEntityRef[] = [
+  { platform: 'button', key: 'reset_filter' },
+  { platform: 'button', key: 'reset_main_brush' },
+  { platform: 'button', key: 'reset_side_brush' },
+  { platform: 'button', key: 'reset_sensors' },
+];
+
 export function curatedCompanionKeys(): ReadonlySet<string> {
   const refs: CompanionEntityRef[] = [
     ...ALL_SECTIONS.flatMap((section) => section.entities),
     ...Object.values(CARD_COMPANION_ENTITIES),
+    ...CONSUMABLE_RESET_COMPANION_REFS,
   ];
   const keys = new Set<string>();
   for (const { platform, key } of refs) {

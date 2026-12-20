@@ -22,14 +22,15 @@ export function CleaningModeModal({ opened, onClose }: CleaningModeModalProps) {
   const isInCleaningSession = phase === 'cleaning' || phase === 'paused';
 
   const selectEntity = (entityId: string | undefined) => readSelectEntity(entityId ? hass.states[entityId] : undefined);
-  const cleaningModeSelect = selectEntity(entityIds.cleaningMode);
+  const cleaningModeSelect = selectEntity(entityIds.mopMode ?? entityIds.cleaningMode);
   const suctionLevelSelect = selectEntity(entityIds.suctionLevel);
-  const waterVolumeSelect = selectEntity(entityIds.waterVolume);
+  const waterVolumeSelect = selectEntity(entityIds.waterLevel ?? entityIds.waterVolume);
   const mopPadHumiditySelect = selectEntity(entityIds.mopPadHumidity);
   const cleaningRouteSelect = selectEntity(entityIds.cleaningRoute);
   const selfCleanFrequencySelect = selectEntity(entityIds.selfCleanFrequency);
 
-  const cleaningMode = cleaningModeSelect.value ?? getAttr(entity.attributes.cleaning_mode, '');
+  const cleaningMode =
+    cleaningModeSelect.value ?? getAttr(entity.attributes.mop_mode ?? entity.attributes.cleaning_mode, '');
   const suctionLevel = suctionLevelSelect.value ?? '';
   const wetnessLevel = getAttr(entity.attributes.wetness_level, DEFAULTS.WETNESS_LEVEL);
   const waterVolume = waterVolumeSelect.value ?? '';
@@ -48,7 +49,7 @@ export function CleaningModeModal({ opened, onClose }: CleaningModeModalProps) {
   const [activeTab, setActiveTab] = useState<'standard' | 'room'>('standard');
 
   const tabOptions = [
-    { value: 'standard', label: t('cleaning_mode.custom') || 'Standard' },
+    { value: 'standard', label: t('cleaning_mode.standard') || 'Standard' },
     { value: 'room', label: t('customize.title') || 'Room Customized' },
   ];
 

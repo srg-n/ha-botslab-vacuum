@@ -163,6 +163,7 @@ export const en = {
   // Cleaning Mode Modal
   cleaning_mode: {
     title: 'Cleaning Mode',
+    standard: 'Standard',
     clean_genius: 'CleanGenius',
     custom: 'Custom',
   },
@@ -171,7 +172,7 @@ export const en = {
   shortcuts: {
     title: 'Shortcuts',
     no_shortcuts: 'No shortcuts available',
-    create_hint: 'Create shortcuts in the Dreame app to quickly start your favorite cleaning routines',
+    create_hint: 'Create shortcuts in the Botslab app to quickly start your favorite cleaning routines',
     count: '{{count}} shortcuts',
     start: 'Start',
     manage: 'Manage {{name}}',
@@ -345,6 +346,8 @@ export const en = {
       title: 'Quick Settings',
       child_lock: 'Child Lock',
       child_lock_desc: 'Disable physical buttons on device',
+      button_backlight: 'Button Backlight',
+      button_backlight_desc: 'Keep indicator lights illuminated on the robot',
       resume_cleaning: 'Resume Cleaning',
       resume_cleaning_desc: 'Automatically resume cleaning after charging',
       dnd: 'Do Not Disturb',
@@ -362,6 +365,7 @@ export const en = {
       title: 'Volume & Sound',
       volume: 'Volume',
       test_sound: 'Locate',
+      test_sound_desc: 'Play a sound to find the robot',
       muted: 'Muted',
       voice_assistant: 'Voice Assistant',
       voice_assistant_desc: 'Enable voice announcements and feedback',
@@ -558,6 +562,10 @@ export const en = {
     },
     map: {
       title: 'Map Settings',
+      sync_map: 'Sync Map',
+      sync_map_desc: 'Request the latest floor map from the robot',
+      refresh_rooms: 'Refresh Rooms',
+      refresh_rooms_desc: 'Reload room names and boundaries from the cloud',
       multi_floor: 'Multi-Floor Map',
       multi_floor_desc: 'Enable support for multiple floor maps',
       rotation: 'Map Rotation',

@@ -69,17 +69,20 @@ export function CustomMode({
   const entityIds = useVacuumEntityIds();
   const { t } = useTranslation();
 
+  const cleaningModeEntityId = entityIds.mopMode ?? entityIds.cleaningMode;
+  const waterVolumeEntityId = entityIds.waterLevel ?? entityIds.waterVolume;
   const hasWetnessLevel = Boolean(entityIds.wetnessLevel);
   const hasMopPadHumidity = Boolean(entityIds.mopPadHumidity);
-  const hasWaterVolume = Boolean(entityIds.waterVolume) && !hasWetnessLevel && !hasMopPadHumidity;
+  const hasWaterVolume = Boolean(waterVolumeEntityId) && !hasWetnessLevel && !hasMopPadHumidity;
   const hasSelfCleanFrequency = Boolean(entityIds.selfCleanFrequency);
   const hasCleaningRoute = Boolean(entityIds.cleaningRoute);
 
-  const cleaningModeState = getEntityState(hass, entityIds.cleaningMode);
+  const cleaningModeState = getEntityState(hass, cleaningModeEntityId);
   const isInCleaningSession = phase === 'cleaning' || phase === 'paused';
   const suctionAttributeList = publishedOptionList(entity.attributes.suction_level_list);
   const fanSpeedList = publishedOptionList(entity.attributes.fan_speed_list);
   const fanSpeed = typeof entity.attributes.fan_speed === 'string' ? entity.attributes.fan_speed : '';
+  const hasSuctionControl = Boolean(entityIds.suctionLevel) || fanSpeedList.length > 0;
   const waterDisplay = usePublishedSelect(waterVolumeList, publishedOptionList(entity.attributes.water_volume_list));
   const humidityDisplay = usePublishedSelect(
     mopPadHumidityList,
@@ -98,7 +101,7 @@ export function CustomMode({
 
   const handleSuctionLevelSelect = useCallback(
     (_entityId: string, value: string) => {
-      if (isInCleaningSession && !isCustomizedCleaning) {
+      if ((isInCleaningSession || !entityIds.suctionLevel) && !isCustomizedCleaning) {
         setFanSpeed(entity.entity_id, value);
       } else if (!isInCleaningSession && entityIds.suctionLevel) {
         setSelectOption(entityIds.suctionLevel, value);
@@ -109,29 +112,31 @@ export function CustomMode({
 
   const isCleaningModeSelectorDisabled =
     isInCleaningSession || (!showOnlyCleaningModeSelector && cleaningModeState.unavailable);
-  const isSweeping = selectOptionKey(cleaningMode) === 'sweeping';
+  const cleaningModeKey = selectOptionKey(cleaningMode);
+  const isSweeping =
+    cleaningModeKey === 'sweeping' || cleaningModeKey === 'vacuum_only' || cleaningModeKey === 'vacuum';
 
   return (
     <div className="cleaning-mode-modal__content">
-      <section className="cleaning-mode-modal__section">
-        <h3 className="cleaning-mode-modal__section-title">{t('custom_mode.cleaning_mode_title')}</h3>
-        {entityIds.cleaningMode && (
+      {cleaningModeEntityId && cleaningModeList.length > 0 && (
+        <section className="cleaning-mode-modal__section">
+          <h3 className="cleaning-mode-modal__section-title">{t('custom_mode.cleaning_mode_title')}</h3>
           <CleaningModeSelector
             cleaningMode={cleaningMode}
             cleaningModeList={cleaningModeList}
             onSelect={handleCleaningModeSelect}
-            entityId={entityIds.cleaningMode}
+            entityId={cleaningModeEntityId}
             t={t}
             customizeSelected={showOnlyCleaningModeSelector}
             hideCustomize={isInCleaningSession}
             disabled={isCleaningModeSelectorDisabled}
           />
-        )}
-      </section>
+        </section>
+      )}
 
       {!showOnlyCleaningModeSelector && (
         <>
-          {entityIds.suctionLevel && (
+          {hasSuctionControl && (
             <section className="cleaning-mode-modal__section">
               <h3 className="cleaning-mode-modal__section-title">{t('custom_mode.suction_power_title')}</h3>
               <SuctionPowerSelector
@@ -141,11 +146,12 @@ export function CustomMode({
                 fanSpeedList={fanSpeedList}
                 fanSpeed={fanSpeed}
                 cleaning={isInCleaningSession}
+                hasSuctionEntity={Boolean(entityIds.suctionLevel)}
                 maxSuctionPower={maxSuctionPower}
                 onSelectSuctionLevel={handleSuctionLevelSelect}
                 onToggleMaxPower={setSwitch}
-                suctionLevelEntityId={entityIds.suctionLevel}
-                maxSuctionPowerEntityId={entityIds.maxSuctionPower ?? entityIds.suctionLevel}
+                suctionLevelEntityId={entityIds.suctionLevel ?? entity.entity_id}
+                maxSuctionPowerEntityId={entityIds.maxSuctionPower ?? entityIds.suctionLevel ?? entity.entity_id}
                 maxPlusDescription={t('custom_mode.max_plus_description')}
                 t={t}
                 suctionLevelDisabled={!controls.canChangeSuctionPower}
@@ -155,14 +161,14 @@ export function CustomMode({
             </section>
           )}
 
-          {hasWaterVolume && entityIds.waterVolume && !isSweeping && waterDisplay.options.length > 0 && (
+          {hasWaterVolume && waterVolumeEntityId && !isSweeping && waterDisplay.options.length > 0 && (
             <section className="cleaning-mode-modal__section">
               <h3 className="cleaning-mode-modal__section-title">{t('custom_mode.water_volume_title')}</h3>
               <WaterVolumeSelector
                 waterVolume={waterVolume}
                 waterVolumeList={waterDisplay.options}
                 onSelect={setSelectOption}
-                entityId={entityIds.waterVolume}
+                entityId={waterVolumeEntityId}
                 t={t}
                 disabled={!waterDisplay.clicksEnabled || !controls.canChangeWetness}
               />

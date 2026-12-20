@@ -2,7 +2,7 @@
  * Reads sensor.<device>_schedules (schedules + rooms) and calls
  * botslab_vacuum.set_schedule / delete_schedule / run_schedule services.
  * Bilingual: English and Turkish with automatic language detection.
- * Native Home Assistant notifications and visual UI editor.
+ * Encapsulated with Shadow DOM, semantic buttons, and native HA visual editor.
  */
 
 const SUCTIONS = ["quiet", "standard", "powerful", "max", "auto"];
@@ -67,10 +67,241 @@ const I18N = {
     routineSaved: "Routine saved successfully.",
     routineDeleted: "Routine deleted.",
     errorSaving: "Error saving routine: ",
-  }
+  },
 };
 
+const CARD_TEMPLATE = document.createElement("template");
+CARD_TEMPLATE.innerHTML = `
+  <style>
+    :host {
+      display: block;
+    }
+    .wrap {
+      padding: 8px 16px 16px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 0;
+      border-top: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+    }
+    .row:first-child {
+      border-top: none;
+    }
+    .time {
+      font-size: 18px;
+      font-weight: 600;
+      min-width: 60px;
+    }
+    .mid {
+      flex: 1;
+      min-width: 0;
+    }
+    .days {
+      font-size: 12px;
+      color: var(--secondary-text-color, #666);
+    }
+    .sub {
+      font-size: 12px;
+      color: var(--secondary-text-color, #666);
+      margin-top: 2px;
+    }
+    .btns {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    ha-icon-button {
+      --mdc-icon-button-size: 36px;
+    }
+    .btn {
+      font: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1.2;
+      padding: 8px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.18));
+      background: transparent;
+      color: var(--primary-text-color, inherit);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--secondary-background-color, rgba(0, 0, 0, 0.05));
+    }
+    .btn:focus-visible,
+    .chip:focus-visible {
+      outline: 2px solid var(--primary-color, #03a9f4);
+      outline-offset: 2px;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .btn-outlined {
+      color: var(--primary-color, #03a9f4);
+      border-color: var(--primary-color, #03a9f4);
+    }
+    .btn-primary {
+      background: var(--primary-color, #03a9f4);
+      color: var(--text-primary-color, #fff);
+      border-color: var(--primary-color, #03a9f4);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-color, #03a9f4);
+      opacity: 0.9;
+    }
+    .addbtn {
+      margin-top: 12px;
+    }
+    .editor {
+      padding: 12px;
+      background: var(--secondary-background-color, rgba(0, 0, 0, 0.04));
+      border-radius: 8px;
+      margin-top: 12px;
+    }
+    .field {
+      margin-bottom: 12px;
+    }
+    .field label,
+    .field-label {
+      display: block;
+      font-size: 12px;
+      color: var(--secondary-text-color, #666);
+      margin-bottom: 4px;
+    }
+    .field-inline {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .field-inline label {
+      margin: 0;
+    }
+    .daygrid {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .roomgrid {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      font: inherit;
+      font-size: 12px;
+      padding: 6px 10px;
+      border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.18));
+      background: var(--card-background-color, transparent);
+      color: var(--primary-text-color, inherit);
+      cursor: pointer;
+      user-select: none;
+    }
+    .daychip {
+      border-radius: 16px;
+    }
+    .roomchip {
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .chip.on {
+      background: var(--primary-color, #03a9f4);
+      color: var(--text-primary-color, #fff);
+      border-color: var(--primary-color, #03a9f4);
+    }
+    .ord {
+      display: inline-block;
+      width: 16px;
+      height: 16px;
+      line-height: 16px;
+      text-align: center;
+      border-radius: 50%;
+      background: #fff;
+      color: var(--primary-color, #03a9f4);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    select,
+    input[type="time"] {
+      font: inherit;
+      font-size: 14px;
+      padding: 6px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.18));
+      background: var(--card-background-color, #fff);
+      color: var(--primary-text-color, inherit);
+    }
+    .actrow {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      margin-top: 12px;
+    }
+    .muted {
+      color: var(--secondary-text-color, #666);
+      font-style: italic;
+    }
+    .muted-center {
+      padding: 16px 0;
+      text-align: center;
+    }
+    .muted-list {
+      padding: 8px 0;
+    }
+    .del-armed {
+      color: var(--error-color, #db4437);
+    }
+    .ed-error {
+      color: var(--error-color, #db4437);
+      font-size: 13px;
+      margin-top: 8px;
+      display: none;
+    }
+  </style>
+  <ha-card>
+    <div class="wrap">
+      <div id="list"></div>
+      <div id="editor"></div>
+      <button type="button" id="addbtn" class="btn btn-outlined addbtn"></button>
+    </div>
+  </ha-card>
+`;
+
+function matchSchedulesSensorForVacuum(states, vacuumEntityId) {
+  if (!states) return null;
+  const schedSensors = Object.keys(states).filter(
+    (id) => id.startsWith("sensor.") && states[id]?.attributes?.schedules !== undefined
+  );
+  if (vacuumEntityId) {
+    const parts = String(vacuumEntityId).split(".");
+    const objectId = parts.length > 1 ? parts[1] : "";
+    if (objectId) {
+      const exact = `sensor.${objectId}_schedules`;
+      if (states[exact]) return exact;
+      const prefixed = schedSensors.find((id) => id.startsWith(`sensor.${objectId}_`));
+      if (prefixed) return prefixed;
+      if (schedSensors.length === 1) return schedSensors[0];
+      return exact;
+    }
+  }
+  return schedSensors.length === 1 ? schedSensors[0] : null;
+}
+
 class BotslabRoutinesCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+  }
+
   setConfig(config) {
     this._config = Object.assign({}, config);
     this._render();
@@ -108,7 +339,7 @@ class BotslabRoutinesCardEditor extends HTMLElement {
           })
         );
       });
-      this.appendChild(this._form);
+      this.shadowRoot.appendChild(this._form);
     }
     this._form.data = this._config;
     if (this._hass) {
@@ -122,6 +353,17 @@ if (!customElements.get("botslab-routines-card-editor")) {
 }
 
 class BotslabRoutinesCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {};
+    this._editing = null;
+    this._built = false;
+    this._lastKey = null;
+    this._armDeleteSlot = null;
+    this._armDeleteTimer = null;
+  }
+
   static async getConfigElement() {
     return document.createElement("botslab-routines-card-editor");
   }
@@ -142,20 +384,25 @@ class BotslabRoutinesCard extends HTMLElement {
     };
   }
 
-  static getStubConfig(hass, entities, entitiesFallback) {
+  static getStubConfig(hass, entities) {
     const list = entities || [];
     const vac =
       list.find((e) => e.startsWith("vacuum.")) ||
       Object.keys(hass?.states || {}).find((s) => s.startsWith("vacuum.")) ||
       "";
-    const sched = Object.keys(hass?.states || {}).find(
-      (id) => id.startsWith("sensor.") && hass?.states[id]?.attributes?.schedules !== undefined
-    );
+    const sched = matchSchedulesSensorForVacuum(hass?.states, vac);
     return {
       type: "custom:botslab-routines-card",
       ...(vac ? { entity: vac } : {}),
       ...(sched ? { schedules_entity: sched } : {}),
     };
+  }
+
+  disconnectedCallback() {
+    if (this._armDeleteTimer) {
+      clearTimeout(this._armDeleteTimer);
+      this._armDeleteTimer = null;
+    }
   }
 
   setConfig(config) {
@@ -164,17 +411,24 @@ class BotslabRoutinesCard extends HTMLElement {
     this._built = false;
     this._lastKey = null;
     this._armDeleteSlot = null;
-    if (this._hass) this._ensureEntity();
+    if (this._hass) {
+      this._build();
+    }
   }
 
   set hass(hass) {
     this._hass = hass;
-    this._ensureEntity();
     if (!this._built) this._build();
     if (!this._editing) {
-      const key = JSON.stringify(this._data());
+      const key = JSON.stringify({
+        entity: this._vacuumEntity(),
+        sched: this._schedEntity(),
+        data: this._data(),
+        lang: this._hass?.language || this._hass?.locale?.language || "en",
+      });
       if (key !== this._lastKey) {
         this._lastKey = key;
+        this._updateHeaderAndLabels();
         this._renderList();
       }
     }
@@ -185,7 +439,7 @@ class BotslabRoutinesCard extends HTMLElement {
   }
 
   _notify(message) {
-    window.dispatchEvent(
+    this.dispatchEvent(
       new CustomEvent("hass-notification", {
         detail: { message },
         bubbles: true,
@@ -194,21 +448,12 @@ class BotslabRoutinesCard extends HTMLElement {
     );
   }
 
-  _ensureEntity() {
-    if (!this._config.entity && this._hass && this._hass.states) {
-      const vac = Object.keys(this._hass.states).find((s) => s.startsWith("vacuum."));
-      if (vac) {
-        this._config.entity = vac;
-      }
-    }
-    if (!this._config.schedules_entity && this._hass && this._hass.states) {
-      const sched = Object.keys(this._hass.states).find(
-        (id) => id.startsWith("sensor.") && this._hass.states[id]?.attributes?.schedules !== undefined
-      );
-      if (sched) {
-        this._config.schedules_entity = sched;
-      }
-    }
+  _vacuumEntity() {
+    if (this._config.entity) return this._config.entity;
+    const states = this._hass?.states;
+    if (!states) return null;
+    const vacuums = Object.keys(states).filter((id) => id.startsWith("vacuum."));
+    return vacuums.length === 1 ? vacuums[0] : null;
   }
 
   _t() {
@@ -218,15 +463,8 @@ class BotslabRoutinesCard extends HTMLElement {
 
   _schedEntity() {
     if (this._config.schedules_entity) return this._config.schedules_entity;
-    if (this._hass && this._hass.states) {
-      const found = Object.keys(this._hass.states).find(
-        (id) => id.startsWith("sensor.") && this._hass.states[id]?.attributes?.schedules !== undefined
-      );
-      if (found) return found;
-    }
-    if (!this._config.entity) return null;
-    const parts = this._config.entity.split(".");
-    return parts.length > 1 ? "sensor." + parts[1] + "_schedules" : null;
+    const vac = this._vacuumEntity();
+    return matchSchedulesSensorForVacuum(this._hass?.states, vac);
   }
 
   _data() {
@@ -237,56 +475,27 @@ class BotslabRoutinesCard extends HTMLElement {
   }
 
   _call(service, data) {
-    if (!this._config.entity) return Promise.reject(new Error("No vacuum entity configured"));
+    const vac = this._vacuumEntity();
+    if (!vac) return Promise.reject(new Error("No vacuum entity configured"));
     return this._hass.callService("botslab_vacuum", service, data, {
-      entity_id: this._config.entity,
+      entity_id: vac,
     });
   }
 
-  _build() {
+  _updateHeaderAndLabels() {
     const t = this._t();
-    const headerTitle = this._config.title || t.header;
-    this.innerHTML = `
-      <ha-card>
-        <style>
-          .wrap{padding:8px 16px 16px}
-          .row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--divider-color)}
-          .row:first-child{border-top:none}
-          .time{font-size:18px;font-weight:600;min-width:60px}
-          .mid{flex:1;min-width:0}
-          .days{font-size:12px;color:var(--secondary-text-color)}
-          .sub{font-size:12px;color:var(--secondary-text-color);margin-top:2px}
-          .btns{display:flex;align-items:center;gap:4px}
-          ha-icon-button{--mdc-icon-button-size:36px}
-          .addbtn{margin-top:12px}
-          .editor{padding:12px;background:var(--secondary-background-color);border-radius:8px;margin-top:12px}
-          .field{margin-bottom:12px}
-          .field label{display:block;font-size:12px;color:var(--secondary-text-color);margin-bottom:4px}
-          .daygrid{display:flex;gap:4px;flex-wrap:wrap}
-          .daychip{padding:6px 10px;border-radius:16px;border:1px solid var(--divider-color);cursor:pointer;font-size:12px;user-select:none}
-          .daychip.on{background:var(--primary-color);color:var(--primary-text-color, #fff);border-color:var(--primary-color)}
-          .roomgrid{display:flex;gap:6px;flex-wrap:wrap}
-          .roomchip{padding:6px 10px;border-radius:6px;border:1px solid var(--divider-color);cursor:pointer;font-size:12px;display:flex;align-items:center;gap:4px;user-select:none}
-          .roomchip.on{background:var(--primary-color);color:var(--primary-text-color, #fff);border-color:var(--primary-color)}
-          .ord{display:inline-block;width:16px;height:16px;line-height:16px;text-align:center;border-radius:50%;background:#fff;color:var(--primary-color);font-size:10px;font-weight:700}
-          select,input[type=time]{padding:6px 8px;border-radius:4px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color);font-size:14px}
-          .actrow{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
-          .muted{color:var(--secondary-text-color);font-style:italic}
-          .del-armed{color:var(--error-color, #db4437)}
-          .ed-error{color:var(--error-color, #db4437);font-size:13px;margin-top:8px;display:none}
-        </style>
-        <div class="wrap">
-          <div id="list"></div>
-          <div id="editor"></div>
-          <mwc-button id="addbtn" class="addbtn" outlined></mwc-button>
-        </div>
-      </ha-card>
-    `;
-    const card = this.querySelector("ha-card");
-    if (card) card.setAttribute("header", headerTitle);
-    const addBtn = this.querySelector("#addbtn");
+    const card = this.shadowRoot.querySelector("ha-card");
+    if (card) card.setAttribute("header", this._config.title || t.header);
+    const addBtn = this.shadowRoot.querySelector("#addbtn");
+    if (addBtn) addBtn.textContent = t.addBtn;
+  }
+
+  _build() {
+    this.shadowRoot.replaceChildren(CARD_TEMPLATE.content.cloneNode(true));
+    this._built = true;
+    this._updateHeaderAndLabels();
+    const addBtn = this.shadowRoot.querySelector("#addbtn");
     if (addBtn) {
-      addBtn.textContent = t.addBtn;
       addBtn.addEventListener("click", () => this._openEditor(-1));
     }
     this._renderList();
@@ -294,17 +503,16 @@ class BotslabRoutinesCard extends HTMLElement {
 
   _renderList() {
     const t = this._t();
-    const list = this.querySelector("#list");
-    const addBtn = this.querySelector("#addbtn");
+    const list = this.shadowRoot.querySelector("#list");
+    const addBtn = this.shadowRoot.querySelector("#addbtn");
+    const vac = this._vacuumEntity();
 
-    if (!this._config.entity) {
+    if (!vac) {
       if (list) {
-        list.innerHTML = "";
         const muted = document.createElement("div");
-        muted.className = "muted";
-        muted.style.cssText = "padding:16px 0;text-align:center";
+        muted.className = "muted muted-center";
         muted.textContent = t.noEntity;
-        list.appendChild(muted);
+        list.replaceChildren(muted);
       }
       if (addBtn) addBtn.style.display = "none";
       return;
@@ -313,12 +521,11 @@ class BotslabRoutinesCard extends HTMLElement {
 
     const { schedules, rooms } = this._data();
     if (!list) return;
-    list.innerHTML = "";
+    list.replaceChildren();
 
     if (!schedules.length) {
       const muted = document.createElement("div");
-      muted.className = "muted";
-      muted.style.padding = "8px 0";
+      muted.className = "muted muted-list";
       muted.textContent = t.empty;
       list.appendChild(muted);
       return;
@@ -365,6 +572,7 @@ class BotslabRoutinesCard extends HTMLElement {
       btns.className = "btns";
 
       const sw = document.createElement("ha-switch");
+      sw.setAttribute("aria-label", `${t.active} ${s.time || ""}`.trim());
       if (s.active) sw.setAttribute("checked", "");
       sw.addEventListener("change", (ev) => {
         const checked = ev.target.checked;
@@ -390,6 +598,7 @@ class BotslabRoutinesCard extends HTMLElement {
       const runBtn = document.createElement("ha-icon-button");
       runBtn.className = "run-btn";
       runBtn.setAttribute("title", t.runNowTitle);
+      runBtn.setAttribute("aria-label", t.runNowTitle);
       const runIcon = document.createElement("ha-icon");
       runIcon.setAttribute("icon", "mdi:play");
       runBtn.appendChild(runIcon);
@@ -405,6 +614,7 @@ class BotslabRoutinesCard extends HTMLElement {
       const editBtn = document.createElement("ha-icon-button");
       editBtn.className = "edit-btn";
       editBtn.setAttribute("title", t.editTitle);
+      editBtn.setAttribute("aria-label", t.editTitle);
       const editIcon = document.createElement("ha-icon");
       editIcon.setAttribute("icon", "mdi:pencil");
       editBtn.appendChild(editIcon);
@@ -413,13 +623,16 @@ class BotslabRoutinesCard extends HTMLElement {
 
       const delBtn = document.createElement("ha-icon-button");
       delBtn.className = `del-btn ${isDelArmed ? "del-armed" : ""}`;
-      delBtn.setAttribute("title", isDelArmed ? t.deleteConfirm : t.deleteTitle);
+      const delTitle = isDelArmed ? t.deleteConfirm : t.deleteTitle;
+      delBtn.setAttribute("title", delTitle);
+      delBtn.setAttribute("aria-label", delTitle);
       const delIcon = document.createElement("ha-icon");
       delIcon.setAttribute("icon", isDelArmed ? "mdi:alert" : "mdi:delete");
       delBtn.appendChild(delIcon);
       delBtn.addEventListener("click", () => {
         if (this._armDeleteSlot === slot) {
           clearTimeout(this._armDeleteTimer);
+          this._armDeleteTimer = null;
           this._armDeleteSlot = null;
           this._call("delete_schedule", { slot: slot })
             .then(() => {
@@ -437,6 +650,7 @@ class BotslabRoutinesCard extends HTMLElement {
           this._notify(t.deleteConfirm);
           clearTimeout(this._armDeleteTimer);
           this._armDeleteTimer = setTimeout(() => {
+            this._armDeleteTimer = null;
             this._armDeleteSlot = null;
             this._renderList();
           }, 4000);
@@ -474,16 +688,17 @@ class BotslabRoutinesCard extends HTMLElement {
         active: true,
       };
     }
-    const addBtn = this.querySelector("#addbtn");
+    const addBtn = this.shadowRoot.querySelector("#addbtn");
     if (addBtn) addBtn.style.display = "none";
     this._renderEditor();
   }
 
   _closeEditor() {
     this._editing = null;
-    this.querySelector("#editor").innerHTML = "";
-    const addBtn = this.querySelector("#addbtn");
-    if (addBtn && this._config.entity) addBtn.style.display = "";
+    const ed = this.shadowRoot.querySelector("#editor");
+    if (ed) ed.replaceChildren();
+    const addBtn = this.shadowRoot.querySelector("#addbtn");
+    if (addBtn && this._vacuumEntity()) addBtn.style.display = "";
     this._lastKey = null;
     this._renderList();
   }
@@ -492,9 +707,8 @@ class BotslabRoutinesCard extends HTMLElement {
     const t = this._t();
     const e = this._editing;
     const { rooms } = this._data();
-    const ed = this.querySelector("#editor");
+    const ed = this.shadowRoot.querySelector("#editor");
     if (!ed) return;
-    ed.innerHTML = "";
 
     const editorDiv = document.createElement("div");
     editorDiv.className = "editor";
@@ -503,6 +717,7 @@ class BotslabRoutinesCard extends HTMLElement {
     const timeField = document.createElement("div");
     timeField.className = "field";
     const timeLabel = document.createElement("label");
+    timeLabel.htmlFor = "ed-time";
     timeLabel.textContent = t.time;
     timeField.appendChild(timeLabel);
     const timeInput = document.createElement("input");
@@ -518,16 +733,20 @@ class BotslabRoutinesCard extends HTMLElement {
     // 2. Days field
     const daysField = document.createElement("div");
     daysField.className = "field";
-    const daysLabel = document.createElement("label");
+    const daysLabel = document.createElement("span");
+    daysLabel.className = "field-label";
     daysLabel.textContent = t.days;
     daysField.appendChild(daysLabel);
     const dayGrid = document.createElement("div");
     dayGrid.className = "daygrid";
     dayGrid.id = "ed-days";
     t.dayLabels.forEach((lbl, idx) => {
-      const dayChip = document.createElement("div");
-      dayChip.className = `daychip ${e.days.has(idx) ? "on" : ""}`;
+      const selected = e.days.has(idx);
+      const dayChip = document.createElement("button");
+      dayChip.type = "button";
+      dayChip.className = `chip daychip ${selected ? "on" : ""}`;
       dayChip.dataset.day = String(idx);
+      dayChip.setAttribute("aria-pressed", String(selected));
       dayChip.textContent = lbl;
       dayChip.addEventListener("click", () => {
         if (e.days.has(idx)) e.days.delete(idx);
@@ -542,7 +761,8 @@ class BotslabRoutinesCard extends HTMLElement {
     // 3. Rooms field
     const roomsField = document.createElement("div");
     roomsField.className = "field";
-    const roomsLabel = document.createElement("label");
+    const roomsLabel = document.createElement("span");
+    roomsLabel.className = "field-label";
     roomsLabel.textContent = t.roomsLabel;
     roomsField.appendChild(roomsLabel);
     const roomGrid = document.createElement("div");
@@ -553,9 +773,11 @@ class BotslabRoutinesCard extends HTMLElement {
       roomEntries.forEach(([id, name]) => {
         const ordIdx = e.rooms.findIndex((r) => String(r) === String(id));
         const on = ordIdx >= 0;
-        const chip = document.createElement("div");
-        chip.className = `roomchip ${on ? "on" : ""}`;
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `chip roomchip ${on ? "on" : ""}`;
         chip.dataset.rid = String(id);
+        chip.setAttribute("aria-pressed", String(on));
         if (on) {
           const ordSpan = document.createElement("span");
           ordSpan.className = "ord";
@@ -588,6 +810,7 @@ class BotslabRoutinesCard extends HTMLElement {
     const sucField = document.createElement("div");
     sucField.className = "field";
     const sucLabel = document.createElement("label");
+    sucLabel.htmlFor = "ed-suction";
     sucLabel.textContent = t.suction;
     sucField.appendChild(sucLabel);
     const sucSelect = document.createElement("select");
@@ -609,6 +832,7 @@ class BotslabRoutinesCard extends HTMLElement {
     const passField = document.createElement("div");
     passField.className = "field";
     const passLabel = document.createElement("label");
+    passLabel.htmlFor = "ed-passes";
     passLabel.textContent = t.passes;
     passField.appendChild(passLabel);
     const passSelect = document.createElement("select");
@@ -628,16 +852,14 @@ class BotslabRoutinesCard extends HTMLElement {
 
     // 6. Active switch
     const activeField = document.createElement("div");
-    activeField.className = "field";
-    activeField.style.display = "flex";
-    activeField.style.alignItems = "center";
-    activeField.style.gap = "10px";
+    activeField.className = "field field-inline";
     const activeLabel = document.createElement("label");
-    activeLabel.style.margin = "0";
+    activeLabel.htmlFor = "ed-active";
     activeLabel.textContent = t.active;
     activeField.appendChild(activeLabel);
     const activeSwitch = document.createElement("ha-switch");
     activeSwitch.id = "ed-active";
+    activeSwitch.setAttribute("aria-label", t.active);
     if (e.active) activeSwitch.setAttribute("checked", "");
     activeSwitch.addEventListener("change", (ev) => {
       e.active = ev.target.checked;
@@ -649,21 +871,25 @@ class BotslabRoutinesCard extends HTMLElement {
     const errDiv = document.createElement("div");
     errDiv.id = "ed-error";
     errDiv.className = "ed-error";
+    errDiv.setAttribute("role", "alert");
     editorDiv.appendChild(errDiv);
 
     // Action row (Cancel & Save)
     const actRow = document.createElement("div");
     actRow.className = "actrow";
 
-    const cancelBtn = document.createElement("mwc-button");
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
     cancelBtn.id = "ed-cancel";
+    cancelBtn.className = "btn";
     cancelBtn.textContent = t.cancel;
     cancelBtn.addEventListener("click", () => this._closeEditor());
     actRow.appendChild(cancelBtn);
 
-    const saveBtn = document.createElement("mwc-button");
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
     saveBtn.id = "ed-save";
-    saveBtn.setAttribute("raised", "");
+    saveBtn.className = "btn btn-primary";
     saveBtn.textContent = e.slot >= 0 ? t.save : t.create;
     saveBtn.addEventListener("click", () => {
       const errEl = editorDiv.querySelector("#ed-error");
@@ -676,6 +902,7 @@ class BotslabRoutinesCard extends HTMLElement {
         return;
       }
       const roomList = (e.rooms || []).map(String);
+      saveBtn.disabled = true;
       this._call("set_schedule", {
         slot: e.slot,
         time: e.time,
@@ -691,6 +918,7 @@ class BotslabRoutinesCard extends HTMLElement {
         })
         .catch((err) => {
           console.error(err);
+          saveBtn.disabled = false;
           const msg = (err && (err.message || err.error || err)) || String(err);
           if (errEl) {
             errEl.textContent = t.errorSaving + msg;
@@ -702,7 +930,7 @@ class BotslabRoutinesCard extends HTMLElement {
     actRow.appendChild(saveBtn);
     editorDiv.appendChild(actRow);
 
-    ed.appendChild(editorDiv);
+    ed.replaceChildren(editorDiv);
     this._lastKey = null;
   }
 }

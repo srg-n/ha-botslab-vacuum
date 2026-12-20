@@ -23,7 +23,7 @@ describe('classifyDockStatus', () => {
 });
 
 describe('dock tasks', () => {
-  it('uses current registry translation keys', () => {
-    expect(DOCK_TASKS.length).toBeGreaterThan(0);
+  it('uses current Botslab registry translation keys', () => {
+    expect(DOCK_TASKS.map((task) => task.key)).toEqual(['empty_dust_bin', 'wash_mop', 'dry_mop']);
   });
 });

@@ -72,14 +72,14 @@ describe('resolveCleaningMode', () => {
 });
 
 describe('deriveControls', () => {
-  it.each(['Mopping', 'mopping'])('classifies %s as mopping-only', (cleaningMode) => {
+  it.each(['Mopping', 'mopping', 'mop_only', 'mop'])('classifies %s as mopping-only', (cleaningMode) => {
     const controls = deriveControls('idle', cleaningMode, false);
 
     expect(controls.canChangeSuctionPower).toBe(false);
     expect(controls.canChangeWetness).toBe(true);
   });
 
-  it.each(['Sweeping', 'sweeping'])('classifies %s as sweeping', (cleaningMode) => {
+  it.each(['Sweeping', 'sweeping', 'vacuum_only', 'vacuum'])('classifies %s as sweeping', (cleaningMode) => {
     const controls = deriveControls('idle', cleaningMode, false);
 
     expect(controls.canChangeWetness).toBe(false);

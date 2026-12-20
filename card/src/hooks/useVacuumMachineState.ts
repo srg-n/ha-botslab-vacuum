@@ -88,9 +88,12 @@ export function deriveControls(
   const isInCleaningSession = isActivelyCleaning || isPaused;
 
   const cleaningModeKey = selectOptionKey(cleaningMode);
-  const isMoppingOnlyMode = cleaningModeKey === 'mopping';
-  const isSweepingMode = cleaningModeKey === 'sweeping';
-  const isMoppingAfterSweeping = cleaningModeKey === 'mopping_after_sweeping';
+  const isMoppingOnlyMode =
+    cleaningModeKey === 'mopping' || cleaningModeKey === 'mop_only' || cleaningModeKey === 'mop';
+  const isSweepingMode =
+    cleaningModeKey === 'sweeping' || cleaningModeKey === 'vacuum_only' || cleaningModeKey === 'vacuum';
+  const isMoppingAfterSweeping =
+    cleaningModeKey === 'mopping_after_sweeping' || cleaningModeKey === 'mop_after_vacuum';
 
   return {
     canChangeCleaningMode: phase === 'idle' || (isInCleaningSession && !isMoppingAfterSweeping),

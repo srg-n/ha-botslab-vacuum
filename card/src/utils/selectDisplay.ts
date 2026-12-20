@@ -50,6 +50,7 @@ export interface SuctionDisplay extends SelectDisplay {
 
 export function resolveSuctionDisplay(input: {
   cleaning: boolean;
+  hasSuctionEntity?: boolean;
   selectOptions: readonly string[];
   attributeList: readonly string[];
   rememberedOptions: readonly string[];
@@ -59,7 +60,7 @@ export function resolveSuctionDisplay(input: {
   maxSuctionPower: boolean;
 }): SuctionDisplay {
   const published = resolvePublishedOptions(input);
-  if (input.cleaning) {
+  if (input.cleaning || input.hasSuctionEntity === false) {
     const fanSpeeds = publishedOptionList(input.fanSpeedList);
     return {
       options: fanSpeeds,

@@ -165,8 +165,9 @@ export const tr: Translation = {
   // Cleaning Mode Modal
   cleaning_mode: {
     title: 'Temizlik Modu',
+    standard: 'Standart',
     clean_genius: 'Standart',
-    custom: 'Oda Ayarları',
+    custom: 'Standart',
   },
 
   // Shortcuts Modal
@@ -347,6 +348,8 @@ export const tr: Translation = {
       title: 'Hızlı Ayarlar',
       child_lock: 'Çocuk Kilidi',
       child_lock_desc: 'Cihaz üzerindeki fiziksel tuşları devre dışı bırakır',
+      button_backlight: 'Tuş Işığı',
+      button_backlight_desc: 'Robot üzerindeki durum ışıklarını açık tutar',
       resume_cleaning: 'Temizliğe Devam Et',
       resume_cleaning_desc: 'Şarj olduktan sonra temizliğe otomatik devam eder',
       dnd: 'Rahatsız Etmeyin (DND)',
@@ -364,6 +367,7 @@ export const tr: Translation = {
       title: 'Ses & Bildirim',
       volume: 'Ses Seviyesi',
       test_sound: 'Konum Bul',
+      test_sound_desc: 'Robotu bulmak için ses çalar',
       muted: 'Sessiz',
       voice_assistant: 'Sesli Bildirim',
       voice_assistant_desc: 'Sesli uyarı ve bildirimleri etkinleştir',
@@ -560,6 +564,10 @@ export const tr: Translation = {
     },
     map: {
       title: 'Harita Ayarları',
+      sync_map: 'Haritayı Eşitle',
+      sync_map_desc: 'Robottan en güncel kat haritasını ister',
+      refresh_rooms: 'Odaları Yenile',
+      refresh_rooms_desc: 'Oda adlarını ve sınırlarını yeniden yükler',
       multi_floor: 'Çok Katlı Harita',
       multi_floor_desc: 'Çoklu kat harita desteğini etkinleştir',
       rotation: 'Harita Döndürme',

@@ -140,4 +140,53 @@ describe('indexDeviceEntities', () => {
 
     expect(index.extras.map((extra) => extra.entityId)).toEqual(['switch.x40_future_feature']);
   });
+
+  it('curates all Botslab companion entities into dedicated sections without spilling into More', () => {
+    const botslabEntries: EntityRegistryEntry[] = [
+      entry({ entity_id: 'select.s8_mop_mode', unique_id: 'sn_mop_mode', translation_key: 'mop_mode' }),
+      entry({ entity_id: 'select.s8_water_level', unique_id: 'sn_water_level', translation_key: 'water_level' }),
+      entry({ entity_id: 'select.s8_carpet_mode', unique_id: 'sn_carpet_mode', translation_key: 'carpet_mode' }),
+      entry({ entity_id: 'select.s8_selected_map', unique_id: 'sn_selected_map', translation_key: 'selected_map' }),
+      entry({ entity_id: 'switch.s8_auto_boost', unique_id: 'sn_auto_boost', translation_key: 'auto_boost' }),
+      entry({
+        entity_id: 'switch.s8_button_backlight',
+        unique_id: 'sn_button_backlight',
+        translation_key: 'button_backlight',
+      }),
+      entry({
+        entity_id: 'switch.s8_collision_protection',
+        unique_id: 'sn_collision_protection',
+        translation_key: 'collision_protection',
+      }),
+      entry({ entity_id: 'switch.s8_child_lock', unique_id: 'sn_child_lock', translation_key: 'child_lock' }),
+      entry({ entity_id: 'switch.s8_dnd_enabled', unique_id: 'sn_dnd_enabled', translation_key: 'dnd_enabled' }),
+      entry({ entity_id: 'number.s8_volume_level', unique_id: 'sn_volume_level', translation_key: 'volume_level' }),
+      entry({ entity_id: 'button.s8_locate', unique_id: 'sn_locate', translation_key: 'locate' }),
+      entry({ entity_id: 'button.s8_sync_map', unique_id: 'sn_sync_map', translation_key: 'sync_map' }),
+      entry({ entity_id: 'button.s8_refresh_rooms', unique_id: 'sn_refresh_rooms', translation_key: 'refresh_rooms' }),
+      entry({ entity_id: 'button.s8_empty_dust_bin', unique_id: 'sn_empty_dust_bin', translation_key: 'empty_dust_bin' }),
+      entry({ entity_id: 'button.s8_wash_mop', unique_id: 'sn_wash_mop', translation_key: 'wash_mop' }),
+      entry({ entity_id: 'button.s8_dry_mop', unique_id: 'sn_dry_mop', translation_key: 'dry_mop' }),
+      entry({ entity_id: 'button.s8_reset_filter', unique_id: 'sn_reset_filter', translation_key: 'reset_filter' }),
+      entry({
+        entity_id: 'button.s8_reset_main_brush',
+        unique_id: 'sn_reset_main_brush',
+        translation_key: 'reset_main_brush',
+      }),
+      entry({
+        entity_id: 'button.s8_reset_side_brush',
+        unique_id: 'sn_reset_side_brush',
+        translation_key: 'reset_side_brush',
+      }),
+      entry({ entity_id: 'button.s8_reset_sensors', unique_id: 'sn_reset_sensors', translation_key: 'reset_sensors' }),
+    ];
+
+    const index = indexDeviceEntities(botslabEntries, 'device-x40', curatedCompanionKeys());
+
+    expect(index.entities.get('select:mop_mode')).toBe('select.s8_mop_mode');
+    expect(index.entities.get('select:water_level')).toBe('select.s8_water_level');
+    expect(index.entities.get('switch:dnd_enabled')).toBe('switch.s8_dnd_enabled');
+    expect(index.entities.get('number:volume_level')).toBe('number.s8_volume_level');
+    expect(index.extras).toEqual([]);
+  });
 });

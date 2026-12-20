@@ -26,10 +26,11 @@ export function VacuumCardProvider({
   children,
 }: VacuumCardProviderProps) {
   const isRtl = useMemo(() => isRtlLanguage(language), [language]);
-  const cleaningModeId = deviceEntities.get('select', DREAME_SELECTS.CLEANING_MODE.key);
+  const cleaningModeId =
+    deviceEntities.get('select', 'mop_mode') ?? deviceEntities.get('select', DREAME_SELECTS.CLEANING_MODE.key);
   const cleaningMode = resolveCleaningMode(
     readSelectEntity(cleaningModeId ? hass.states[cleaningModeId] : undefined).value,
-    entity.attributes.cleaning_mode
+    entity.attributes.mop_mode ?? entity.attributes.cleaning_mode
   );
   const machineState = useVacuumMachineState(hass, entity, deviceEntities.get('sensor', 'state'), cleaningMode);
 

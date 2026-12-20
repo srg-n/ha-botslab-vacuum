@@ -96,4 +96,18 @@ describe('resolveSuctionDisplay', () => {
     expect(display.highlight).toBe('');
     expect(display.sendFanSpeed).toBe(false);
   });
+
+  it('uses vacuum fan_speed_list while idle when no select.suction_level entity exists (Botslab)', () => {
+    const display = resolveSuctionDisplay({
+      ...idle,
+      hasSuctionEntity: false,
+      fanSpeedList: ['quiet', 'standard', 'powerful', 'max'],
+      fanSpeed: 'powerful',
+    });
+
+    expect(display.options).toEqual(['quiet', 'standard', 'powerful', 'max']);
+    expect(display.highlight).toBe('powerful');
+    expect(display.clicksEnabled).toBe(true);
+    expect(display.sendFanSpeed).toBe(true);
+  });
 });

@@ -6,9 +6,9 @@ import { getEntityState } from '@/hooks/useEntityState';
 import { classifyDockStatus, DOCK_TASKS } from '@/utils/dockPopup';
 
 const TASK_ICONS: Record<(typeof DOCK_TASKS)[number]['key'], LucideIcon> = {
-  start_auto_empty: Trash2,
-  self_clean: Droplets,
-  manual_drying: Sun,
+  empty_dust_bin: Trash2,
+  wash_mop: Droplets,
+  dry_mop: Sun,
 };
 
 interface DockPopupProps {
@@ -17,10 +17,9 @@ interface DockPopupProps {
 }
 
 const DOCK_STATUSES = [
-  { key: 'clean_water_tank_status', labelKey: 'dock_popup.clean_water_tank', warnWhenLow: true },
-  { key: 'dirty_water_tank_status', labelKey: 'dock_popup.used_water_tank', warnWhenLow: false },
+  { key: 'clean_water_tank', labelKey: 'dock_popup.clean_water_tank', warnWhenLow: true },
+  { key: 'dirty_water_tank', labelKey: 'dock_popup.used_water_tank', warnWhenLow: false },
   { key: 'dust_bag_status', labelKey: 'dock_popup.dust_bag', warnWhenLow: false },
-  { key: 'detergent_status', labelKey: 'dock_popup.detergent', warnWhenLow: false },
 ] as const;
 
 export function DockPopup({ opened, onClose }: DockPopupProps) {

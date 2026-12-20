@@ -42,7 +42,7 @@ export const SERVICE_DOMAIN = {
   SWITCH: 'switch',
   NUMBER: 'number',
   VACUUM: 'vacuum',
-  DREAME_VACUUM: 'dreame_vacuum',
+  BOTSLAB_VACUUM: 'botslab_vacuum',
   BUTTON: 'button',
 } as const;
 

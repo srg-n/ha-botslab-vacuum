@@ -226,6 +226,32 @@ export function MapSelector({ onToast, isSwitchingFloor = false, mapEntityId }: 
 
   const canCallWs = wsSupported && typeof hass.callWS === 'function';
 
+  // Reset cached previews when switching vacuum entities
+  useEffect(() => {
+    requestedKeysRef.current.clear();
+    setPreviews({});
+    setBrokenImages({});
+    setWsSupported(true);
+  }, [entity.entity_id]);
+
+  // Clear transient unavailable preview results on modal close so reopening retries them
+  useEffect(() => {
+    if (isOpen) return;
+    setPreviews((prev) => {
+      let changed = false;
+      const next: Record<string, MapPreviewData> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v.status === 'unavailable') {
+          requestedKeysRef.current.delete(k);
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [isOpen]);
+
   // Load non-active map previews progressively via HA WebSocket API when the sheet opens
   useEffect(() => {
     if (!isOpen || !hasMultipleMaps || !canCallWs) return;
@@ -283,6 +309,8 @@ export function MapSelector({ onToast, isSwitchingFloor = false, mapEntityId }: 
           }
           if (isUnknownWsCommandError(err)) {
             setWsSupported(false);
+          } else {
+            logger.debug('MapSelector', `Preview fetch failed for map ${key}`, err);
           }
           setPreviews((prev) => ({
             ...prev,
