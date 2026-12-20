@@ -113,6 +113,17 @@ class BotslabVacuumApi(BotslabModernClient):
             self._legacy_client.t = value
 
     @property
+    def qid(self) -> str | None:
+        """Return QID (synchronized across Modern and Legacy 360 backends)."""
+        return self._qid
+
+    @qid.setter
+    def qid(self, value: str | None) -> None:
+        self._qid = value
+        if hasattr(self, "_legacy_client"):
+            self._legacy_client.qid = value
+
+    @property
     def session_refresher(self) -> Any | None:
         """Return session refresher callback."""
         return self._session_refresher
@@ -366,13 +377,6 @@ class BotslabVacuumApi(BotslabModernClient):
             sn, product_key, zones, repeat_times, fan_speed, water_level
         )
 
-    async def goto_target(self, sn: str, product_key: str, x: int, y: int) -> None:
-        """Send robot to target point coordinates."""
-        if self.is_legacy_360:
-            await self._legacy_client.goto_target(sn, product_key, x, y)
-            return
-        await super().goto_target(sn, product_key, x, y)
-
     async def set_water_level(self, sn: str, product_key: str, level: str | int) -> None:
         """Set water level."""
         if self.is_legacy_360:
@@ -533,12 +537,6 @@ class BotslabVacuumApi(BotslabModernClient):
             return {}
         return await super().switch_floor_map(sn, product_key, map_id, map_entry=map_entry)
 
-    async def save_map(self, sn: str, product_key: str, name: str) -> dict[str, Any]:
-        """Save floor map."""
-        if self.is_legacy_360:
-            return {}
-        return await super().save_map(sn, product_key, name)
-
     async def delete_map(
         self, sn: str, product_key: str, map_id: int | str
     ) -> dict[str, Any]:
@@ -546,6 +544,28 @@ class BotslabVacuumApi(BotslabModernClient):
         if self.is_legacy_360:
             return {}
         return await super().delete_map(sn, product_key, map_id)
+
+    async def rename_map(
+        self, sn: str, product_key: str, map_id: int | str, name: str
+    ) -> dict[str, Any]:
+        """Rename floor map."""
+        if self.is_legacy_360:
+            return {}
+        return await super().rename_map(sn, product_key, map_id, name)
+
+    async def clear_cleaning_zones(
+        self, sn: str, product_key: str, map_id: int | str
+    ) -> dict[str, Any]:
+        """Clear custom cleaning zones on Modern Botslab robots."""
+        if self.is_legacy_360:
+            return {}
+        return await super().clear_cleaning_zones(sn, product_key, map_id)
+
+    async def get_upload_config(self, sn: str, product_key: str) -> dict[str, Any] | None:
+        """Fetch OSS upload config on Modern Botslab robots."""
+        if self.is_legacy_360:
+            return None
+        return await super().get_upload_config(sn, product_key)
 
     async def set_child_lock(self, sn: str, product_key: str, enabled: bool) -> None:
         """Toggle child lock."""

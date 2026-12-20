@@ -40,15 +40,11 @@ from .const import (
     PROP_CHILD_LOCK,
     PROP_NOT_DISTURB,
     REQUEST_TIMEOUT,
-    SERVICE_CUSTOM_CLEAN,
     SERVICE_DELETE_MAP,
     SERVICE_DELETE_RECORDED_MAP,
     SERVICE_GET_STATION_INFO,
     SERVICE_RECOVER_RECORDED_MAP,
-    SERVICE_REMOTE_CONTROL_MODE,
     SERVICE_RENAME_RECORDED_MAP,
-    SERVICE_SAVE_MAP,
-    SERVICE_SEND_REMOTE_CONTROL,
     SERVICE_SET_FROM_MAP,
     SERVICE_SET_ZONES,
     SERVICE_START_IN_DUST,
@@ -877,7 +873,8 @@ class BotslabModernClient(BotslabBaseApiClient):
                 live_map = await self.request_legacy_live_map(sn, wait_timeout=3.0)
                 if live_map and usable(live_map):
                     return live_map, props
-            record = await self.get_latest_clean_record(sn)
+            get_record = getattr(self, "get_latest_clean_record", None)
+            record = await get_record(sn) if callable(get_record) else None
             return (record if record and usable(record) else None), props
 
         oss_info = self._parse_oss_info(props.get("MapPkgOssInfo"))
@@ -1196,7 +1193,7 @@ class BotslabModernClient(BotslabBaseApiClient):
         dev_cache = self._cached_render_by_sn.get(sn, {})
         map_json, props = await self.get_map_json(sn, product_key)
         if not map_json:
-            return dev_cache.get("bytes") if dev_cache else self._cached_map_bytes
+            return dev_cache.get("bytes")
 
         map_info = self._build_map_info(map_json)
         oss_info = self._parse_oss_info(props.get("MapPkgOssInfo"))
@@ -1345,7 +1342,7 @@ class BotslabModernClient(BotslabBaseApiClient):
             return png_bytes
         except Exception as err:
             _LOGGER.warning("Map decoding failed: %s", err)
-            return dev_cache.get("bytes") if dev_cache else self._cached_map_bytes
+            return dev_cache.get("bytes")
 
     async def get_map_info(self, sn: str, product_key: str) -> BotslabMapInfo | None:
         """Return cached map geometry, fetching it if the cache is empty."""
@@ -1493,6 +1490,9 @@ class BotslabModernClient(BotslabBaseApiClient):
                 "room_count": len(room_names),
             }
             cache[cache_key] = (time.monotonic(), result)
+            while len(cache) > 16:
+                oldest_key = min(cache, key=lambda k: cache[k][0])
+                cache.pop(oldest_key, None)
             return dict(result)
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Recorded map preview render failed for %s: %s", clean_url, err)
@@ -2244,32 +2244,6 @@ class BotslabModernClient(BotslabBaseApiClient):
             },
         )
 
-    async def goto_target(self, sn: str, product_key: str, x: int, y: int) -> None:
-        """Send robot to target point coordinates."""
-        props, _ = await self.get_property_extended(sn, product_key)
-        raw_oss = props.get("MapPkgOssInfo")
-        oss_info = json.loads(raw_oss) if isinstance(raw_oss, str) else (raw_oss or {})
-        cached_info = self.get_cached_map_info(sn)
-        raw_map_id = (
-            oss_info.get("MapID")
-            or props.get("MapID")
-            or (cached_info.map_id if cached_info else None)
-            or 0
-        )
-        try:
-            map_id = int(raw_map_id)
-        except (ValueError, TypeError):
-            map_id = 0
-        if map_id <= 0:
-            raise BotslabCommandError(
-                "Cannot go to target location: active map ID is unknown"
-            )
-        await self.invoke_sync(
-            sn, product_key, "SetTargetPos", {"MapID": map_id, "Pos_X": int(x), "Pos_Y": int(y)}
-        )
-        await asyncio.sleep(0.5)
-        await self.invoke_sync(sn, product_key, "StartGotoTarget", {})
-
     async def set_water_level(self, sn: str, product_key: str, level: str | int) -> None:
         """Set pad wetness / water pump flow rate."""
         val = WATER_LEVEL_TO_INT.get(str(level).lower(), int(level) if str(level).isdigit() else 2)
@@ -2457,6 +2431,9 @@ class BotslabModernClient(BotslabBaseApiClient):
 
     async def get_dsl(self, product_key: str) -> dict[str, Any]:
         """Query Thing Specification Language (TSL) DSL capability schema for product_key."""
+        unsupported = getattr(self, "_unsupported_endpoints", None)
+        if isinstance(unsupported, set) and EP_GET_DSL in unsupported:
+            return {}
         url = f"{self.base_url}{EP_GET_DSL}"
         ts, nonce, sig = self._sign()
         q = self._base_query(ts, nonce, sig)
@@ -2489,6 +2466,10 @@ class BotslabModernClient(BotslabBaseApiClient):
                     elif isinstance(raw_dsl, dict):
                         return raw_dsl
                 return inner if isinstance(inner, dict) else {}
+        except BotslabApiError as err:
+            if err.status_code == 404 and isinstance(unsupported, set):
+                unsupported.add(EP_GET_DSL)
+            _LOGGER.debug("Failed to fetch TSL DSL schema for %s: %s", product_key, err)
         except Exception as err:
             _LOGGER.debug("Failed to fetch TSL DSL schema for %s: %s", product_key, err)
         return {}
@@ -2554,6 +2535,9 @@ class BotslabModernClient(BotslabBaseApiClient):
     # --- Multi-Floor Maps ---
     async def get_multi_maps(self, sn: str, product_key: str) -> dict[str, Any]:
         """Retrieve list of saved multi-floor maps."""
+        unsupported = getattr(self, "_unsupported_endpoints", None)
+        if isinstance(unsupported, set) and EP_USER_MULTI_MAP in unsupported:
+            return {}
         url = f"{self.base_url}{EP_USER_MULTI_MAP}"
         ts, nonce, sig = self._sign()
         q = self._base_query(ts, nonce, sig)
@@ -2586,6 +2570,10 @@ class BotslabModernClient(BotslabBaseApiClient):
                     elif isinstance(raw_dsl, dict):
                         return raw_dsl
                 return inner if isinstance(inner, dict) else {}
+        except BotslabApiError as err:
+            if err.status_code == 404 and isinstance(unsupported, set):
+                unsupported.add(EP_USER_MULTI_MAP)
+            _LOGGER.debug("Failed to fetch multi maps for %s: %s", sn, err)
         except Exception as err:
             _LOGGER.debug("Failed to fetch multi maps for %s: %s", sn, err)
         return {}
@@ -2654,12 +2642,6 @@ class BotslabModernClient(BotslabBaseApiClient):
 
         return _raise_on_error_no(res, "switch_floor_map")
 
-    async def save_map(self, sn: str, product_key: str, name: str) -> dict[str, Any]:
-        """Save current floor map."""
-        return await self.invoke_sync(
-            sn, product_key, SERVICE_SAVE_MAP, {"MapName": str(name)}
-        )
-
     async def delete_map(
         self, sn: str, product_key: str, map_id: int | str
     ) -> dict[str, Any]:
@@ -2710,43 +2692,4 @@ class BotslabModernClient(BotslabBaseApiClient):
             product_key,
             SERVICE_RENAME_RECORDED_MAP,
             {"CleanID": clean_id_str, "name": str(name)},
-        )
-
-    # --- Custom Clean Sequencing ---
-    async def start_custom_clean_sequencing(
-        self,
-        sn: str,
-        product_key: str,
-        clean_order: list[dict[str, Any]],
-        kitchen_toilet_last: bool = True,
-    ) -> dict[str, Any]:
-        """Start custom clean in specified room order."""
-        return await self.invoke_sync(
-            sn,
-            product_key,
-            SERVICE_CUSTOM_CLEAN,
-            {"cleanOrder": clean_order, "kitchenToiletLast": bool(kitchen_toilet_last)},
-        )
-
-    # --- Manual Remote Driving ---
-    async def set_remote_control_mode(
-        self, sn: str, product_key: str, active: bool
-    ) -> dict[str, Any]:
-        """Enter or exit manual driving mode."""
-        return await self.invoke_sync(
-            sn,
-            product_key,
-            SERVICE_REMOTE_CONTROL_MODE,
-            {"status": 1 if active else 0},
-        )
-
-    async def send_remote_drive(
-        self, sn: str, product_key: str, direction: int, speed: int = 250
-    ) -> dict[str, Any]:
-        """Send directional movement pulse (0: stop, 1: fwd, 2: left, 3: right, 4: back)."""
-        return await self.invoke_sync(
-            sn,
-            product_key,
-            SERVICE_SEND_REMOTE_CONTROL,
-            {"direction": int(direction), "headwayValue": int(speed)},
         )

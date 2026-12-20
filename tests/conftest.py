@@ -74,9 +74,12 @@ except ModuleNotFoundError:
         pass
     class ConfigEntryNotReady(HomeAssistantError):
         pass
+    class ServiceValidationError(HomeAssistantError):
+        pass
     homeassistant.exceptions.HomeAssistantError = HomeAssistantError
     homeassistant.exceptions.ConfigEntryAuthFailed = ConfigEntryAuthFailed
     homeassistant.exceptions.ConfigEntryNotReady = ConfigEntryNotReady
+    homeassistant.exceptions.ServiceValidationError = ServiceValidationError
 
     import homeassistant.components.http
     class HomeAssistantView:
@@ -415,7 +418,6 @@ def patch_api(room_count: int = 2, login_error: Exception | None = None) -> None
         "set_fan_speed": AsyncMock(),
         "clean_rooms": AsyncMock(),
         "clean_zone": AsyncMock(),
-        "goto_target": AsyncMock(),
         "set_water_level": AsyncMock(),
         "set_mop_mode": AsyncMock(),
         "set_auto_boost": AsyncMock(),
@@ -453,14 +455,10 @@ def patch_api(room_count: int = 2, login_error: Exception | None = None) -> None
         "start_mop_drying": AsyncMock(return_value={"code": 0}),
         "stop_mop_drying": AsyncMock(return_value={"code": 0}),
         "switch_floor_map": AsyncMock(return_value={"code": 0}),
-        "save_map": AsyncMock(return_value={"code": 0}),
         "delete_map": AsyncMock(return_value={"code": 0}),
         "set_child_lock": AsyncMock(),
         "set_dnd": AsyncMock(),
         "set_carpet_mode": AsyncMock(),
-        "start_custom_clean_sequencing": AsyncMock(return_value={"code": 0}),
-        "set_remote_control_mode": AsyncMock(return_value={"code": 0}),
-        "send_remote_drive": AsyncMock(return_value={"code": 0}),
     }
 
     for name, impl in replacements.items():

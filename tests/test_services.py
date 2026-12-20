@@ -1,8 +1,6 @@
 """Service registration and targeting."""
 from __future__ import annotations
 
-from unittest.mock import ANY
-
 import pytest
 from homeassistant.core import HomeAssistant
 
@@ -13,7 +11,6 @@ from .conftest import TEST_SN, entity_id_for, make_config_entry, patch_api, setu
 ALL_SERVICES = [
     "clean_rooms",
     "clean_zone",
-    "goto_location",
     "locate",
     "refresh_rooms",
     "reset_consumable",
@@ -104,7 +101,6 @@ async def test_clean_rooms_passes_ids_through(hass: HomeAssistant) -> None:
     ("service", "payload"),
     [
         ("clean_zone", {"zones": [[-100, -100, 100, 100]]}),
-        ("goto_location", {"x": 10, "y": 20}),
         ("set_water_flow", {"water_level": "high"}),
         ("set_mop_mode", {"mop_mode": "vacuum_only"}),
         ("reset_consumable", {"consumable_type": "filter"}),
@@ -123,22 +119,6 @@ async def test_service_schemas_accept_payloads(
         DOMAIN, service, {"entity_id": entity_id_for(hass, "vacuum", "vacuum"), **payload}, blocking=True
     )
     await hass.async_block_till_done()
-
-
-async def test_goto_location_accepts_negative_coordinates(hass: HomeAssistant) -> None:
-    """Map coordinates are negative in practice and must validate."""
-    patch_api()
-    entry = await setup_entry(hass, make_config_entry())
-
-    await hass.services.async_call(
-        DOMAIN,
-        "goto_location",
-        {"entity_id": entity_id_for(hass, "vacuum", "vacuum"), "x": -250, "y": -350},
-        blocking=True,
-    )
-    await hass.async_block_till_done()
-
-    entry.runtime_data.api.goto_target.assert_called_once_with(TEST_SN, ANY, -250, -350)
 
 
 async def test_invalid_zone_payload_is_rejected(hass: HomeAssistant) -> None:

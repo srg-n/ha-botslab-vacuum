@@ -882,12 +882,6 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         """Clean custom rectangular zone(s) on legacy 360."""
         await self.target._clean_zone_legacy_360(sn, zones, repeat_times, fan_speed, water_level)
 
-    async def goto_target(self, sn: str, product_key: str, x: int, y: int) -> None:
-        """Goto target on legacy 360 is unsupported."""
-        raise BotslabCommandError(
-            "Go to target is not supported on the legacy 360 cloud server"
-        )
-
     async def set_water_level(self, sn: str, product_key: str, level: str | int) -> None:
         """Set water level on legacy 360."""
         val = WATER_LEVEL_TO_INT.get(str(level).lower(), int(level) if str(level).isdigit() else 2)

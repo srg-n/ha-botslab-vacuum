@@ -2451,19 +2451,16 @@ async def test_coordinator_multi_floor_and_hardware_switches():
     """Verify coordinator multi-floor map RPCs and hardware switches (child lock, DND, remote drive)."""
     from unittest.mock import AsyncMock, MagicMock
     from custom_components.botslab_vacuum.coordinator import BotslabVacuumCoordinator
+    from custom_components.botslab_vacuum.exceptions import BotslabCommandError
     from custom_components.botslab_vacuum.models import BotslabVacuumDevice
 
     coord = MagicMock(spec=BotslabVacuumCoordinator)
     coord.api = MagicMock()
     coord.api.is_legacy_360 = True
     coord.api.switch_floor_map = AsyncMock(return_value={"code": 0})
-    coord.api.save_map = AsyncMock(return_value={"code": 0})
     coord.api.delete_map = AsyncMock(return_value={"code": 0})
     coord.api.set_child_lock = AsyncMock()
     coord.api.set_dnd = AsyncMock()
-    coord.api.start_custom_clean_sequencing = AsyncMock(return_value={"code": 0})
-    coord.api.set_remote_control_mode = AsyncMock(return_value={"code": 0})
-    coord.api.send_remote_drive = AsyncMock(return_value={"code": 0})
     coord.async_request_refresh = AsyncMock()
     coord.async_set_updated_data = MagicMock()
 
@@ -2479,9 +2476,6 @@ async def test_coordinator_multi_floor_and_hardware_switches():
     await BotslabVacuumCoordinator.async_switch_floor_map(coord, "SN_S8", 102)
     coord.api.switch_floor_map.assert_called_once_with("SN_S8", "PK_S8", 102)
 
-    await BotslabVacuumCoordinator.async_save_floor_map(coord, "SN_S8", "Upstairs")
-    coord.api.save_map.assert_called_once_with("SN_S8", "PK_S8", "Upstairs")
-
     await BotslabVacuumCoordinator.async_delete_floor_map(coord, "SN_S8", 103)
     coord.api.delete_map.assert_called_once_with("SN_S8", "PK_S8", 103)
 
@@ -2494,14 +2488,11 @@ async def test_coordinator_multi_floor_and_hardware_switches():
     coord.api.set_dnd.assert_called_once_with("SN_S8", "PK_S8", True, start="23:00", end="07:00")
     assert dev.dnd_enabled is True
 
-    # 3. Custom clean sequencing & Remote driving
-    order = [{"roomId": 1, "cleanTimes": 1}]
-    await BotslabVacuumCoordinator.async_custom_clean_sequencing(coord, "SN_S8", order, True)
-    coord.api.start_custom_clean_sequencing.assert_called_once_with("SN_S8", "PK_S8", order, True)
-
-    await BotslabVacuumCoordinator.async_remote_control_drive(coord, "SN_S8", direction=1, speed=300)
-    coord.api.set_remote_control_mode.assert_called_once_with("SN_S8", "PK_S8", True)
-    coord.api.send_remote_drive.assert_called_once_with("SN_S8", "PK_S8", 1, 300)
+    # 3. Remote driving on Legacy 360 explicitly raises BotslabCommandError (LAN UDP only)
+    with pytest.raises(BotslabCommandError):
+        await BotslabVacuumCoordinator.async_remote_control_drive(
+            coord, "SN_S8", direction=1, speed=300
+        )
 
 
 def test_map_obstacle_loss_fix_and_compositing():
@@ -2755,15 +2746,16 @@ async def test_remote_control_drive_resolution():
     _register_services(hass)
     handler = registered_services[SERVICE_REMOTE_CONTROL_DRIVE]
 
-    # Test 1: generic target vacuum.botslab_vacuum resolves to single dev
+    # Test 1: unknown/unrelated target entity is strictly rejected (no wildcard fallback)
+    from homeassistant.exceptions import ServiceValidationError
     call = MagicMock()
     call.service = SERVICE_REMOTE_CONTROL_DRIVE
     call.data = {"entity_id": "vacuum.botslab_vacuum", "direction": 1, "speed": 250}
-    await handler(call)
-    coord.async_remote_control_drive.assert_called_once_with("360TESTSERIAL0001", 1, 250)
+    with pytest.raises(ServiceValidationError):
+        await handler(call)
+    coord.async_remote_control_drive.assert_not_awaited()
 
     # Test 2: slugified title vacuum.botslab_s8 resolves to dev
-    coord.async_remote_control_drive.reset_mock()
     call.data = {"entity_id": "vacuum.botslab_s8", "direction": 2, "speed": 300}
     await handler(call)
     coord.async_remote_control_drive.assert_called_once_with("360TESTSERIAL0001", 2, 300)

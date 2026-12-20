@@ -286,6 +286,7 @@ class BotslabBaseApiClient:
         self._cached_s3_signs_by_sn: dict[str, dict[str, str]] = {}
         self._map_preview_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
         self._firmware_cache: dict[str, str] = {}
+        self._unsupported_endpoints: set[str] = set()
 
         # Legacy 360 caches
         self._legacy_cached_status: dict[str, str] = {}

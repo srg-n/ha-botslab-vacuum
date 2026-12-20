@@ -20,8 +20,25 @@ class BotslabError(HomeAssistantError):
         response_errno: int | None = None,
         error_code: int | None = None,
         safe_message: str | None = None,
+        translation_domain: str | None = None,
+        translation_key: str | None = None,
+        translation_placeholders: dict[str, str] | None = None,
     ) -> None:
-        super().__init__(*args)
+        resolved_domain = translation_domain or getattr(type(self), "translation_domain", DOMAIN)
+        resolved_key = translation_key or getattr(type(self), "translation_key", None)
+        try:
+            super().__init__(
+                *args,
+                translation_domain=resolved_domain,
+                translation_key=resolved_key,
+                translation_placeholders=translation_placeholders,
+            )
+        except TypeError:
+            # Pure-Python unit tests without real Home Assistant stub HomeAssistantError(Exception)
+            super().__init__(*args)
+            self.translation_domain = resolved_domain
+            self.translation_key = resolved_key
+            self.translation_placeholders = translation_placeholders
         self.phase = phase
         self.status_code = status_code
         self.errno = errno

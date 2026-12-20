@@ -159,27 +159,6 @@ sync_map:
       integration: botslab_vacuum
       domain: vacuum
 
-goto_location:
-  name: Go To Coordinates
-  description: Command the robot vacuum to navigate to target coordinates (pin-and-go).
-  target:
-    entity:
-      integration: botslab_vacuum
-      domain: vacuum
-  fields:
-    x:
-      name: X Coordinate
-      description: Target X coordinate on the map.
-      required: true
-      selector:
-        text:
-    y:
-      name: Y Coordinate
-      description: Target Y coordinate on the map.
-      required: true
-      selector:
-        text:
-
 locate:
   name: Locate Robot
   description: Play an audible chime or voice greeting on the robot to find it.
@@ -650,21 +629,6 @@ switch_floor_map:
       selector:
         text:
 
-save_floor_map:
-  name: Save Current Floor Map
-  description: Saves the currently explored SLAM map as a permanent floor map.
-  target:
-    entity:
-      integration: botslab_vacuum
-      domain: vacuum
-  fields:
-    map_name:
-      name: Map Name
-      description: Human-readable name for the saved floor map (e.g. "Upstairs").
-      required: true
-      selector:
-        text:
-
 delete_floor_map:
   name: Delete Floor Map
   description: Deletes a saved multi-floor map.
@@ -679,27 +643,6 @@ delete_floor_map:
       required: true
       selector:
         text:
-
-custom_clean_sequencing:
-  name: Custom Clean Sequencing
-  description: Commands the robot to clean rooms in a custom order with customized passes, suction, and water flow.
-  target:
-    entity:
-      integration: botslab_vacuum
-      domain: vacuum
-  fields:
-    clean_order:
-      name: Cleaning Order
-      description: "List of room dicts: [{'roomId': 0, 'cleanTimes': 1, 'fanSpeed': 2, 'waterLevel': 1}]"
-      required: true
-      selector:
-        object:
-    kitchen_toilet_last:
-      name: Kitchen & Bathroom Last
-      description: When enabled, cleans dirty zones (kitchen, bathroom) last.
-      default: true
-      selector:
-        boolean:
 
 remote_control_drive:
   name: Remote Control Drive

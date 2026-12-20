@@ -1,7 +1,7 @@
 """Constants for the Botslab Vacuum Robot integration."""
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
 from homeassistant.const import Platform
 
 DOMAIN: Final = "botslab_vacuum"
@@ -40,7 +40,7 @@ QUC_RSA_PUBKEY_B64: Final = (
 EP_QUC_REQUEST: Final = "/request.php"
 
 # --- Regional hosts ---
-REGIONS: Final[dict[str, dict[str, str]]] = {
+REGIONS: Final[dict[str, dict[str, Any]]] = {
     "eu1": {
         "name": "Europe 1 (Frankfurt)",
         "api": "eu1-sapp-api.botslab.com",
@@ -210,8 +210,6 @@ CLEAN_SUB_STATUS_DESCRIPTIONS: Final[dict[int, str]] = {
 EP_APP_LOGIN: Final = "/v1/app/login"
 EP_DEVICE_LIST: Final = "/v1/iot/device/list"
 EP_DEVICE_PROPERTY: Final = "/v1/iot/device/get_desired_property"
-EP_SET_PROPERTY: Final = "/v1/iot/device/set_property"
-EP_DEVICE_INFO: Final = "/v1/iot/device/info"
 EP_USER_MULTI_MAP: Final = "/v1/clean/user/multi_map_room_list"
 EP_OTA_CHECK: Final = "/v1/iot/ota/check_upgrade_version"
 EP_UPLOAD_CONFIG: Final = "/v1/user/get_upload_config"
@@ -226,16 +224,11 @@ CMD_CLEAN_ZONE: Final = "21005"
 CMD_SET_MODE: Final = "21003"
 CMD_LOCATE: Final = "21013"
 CMD_RESET_CONSUMABLE: Final = "21016"
-CMD_SET_FBD_PLACES: Final = "SetFbdPlaces"  # legacy, silently ignored by the firmware
 
 # --- Map area (forbidden / no-mop / virtual wall) protocol ---
 # Botslab P7 platform (7347e727042a) writes map areas through the TSL service
-# "SetZones".  The legacy "SetFbdPlaces" service still exists in the product DSL but is
-# silently ignored by the firmware (no ErrorNO is returned and nothing is written), so it
-# must not be used.  Verified live against a real S8/S10 (see HANDOFF_REPORT_V3.md).
+# "SetZones".
 SERVICE_SET_ZONES: Final = "SetZones"
-SERVICE_SET_AREAS: Final = "SetAreas"
-SERVICE_MODIFY_AREAS: Final = "ModifyAreas"
 
 # Area kinds as stored by the robot in the map document "area" array.
 AREA_ACTIVE_FORBID: Final = "forbid"   # no-go / no-mop area
@@ -336,7 +329,6 @@ CONF_T: Final = "t"
 CONF_QID: Final = "qid"
 CONF_SID: Final = "sid"
 CONF_PUSHKEY: Final = "pushkey"
-CONF_POLL_INTERVAL: Final = "poll_interval"
 CONF_POLL_INTERVAL_ACTIVE: Final = "poll_interval_active"
 CONF_POLL_INTERVAL_IDLE: Final = "poll_interval_idle"
 CONF_ENABLE_MAP: Final = "enable_map"
@@ -344,7 +336,6 @@ DEFAULT_SCAN_INTERVAL: Final = 300  # seconds (5 minutes when idle, docked, or n
 ACTIVE_SCAN_INTERVAL: Final = 5  # seconds during active cleaning (STATUS_CLEANING)
 MAP_SYNC_KEEPALIVE_INTERVAL: Final = 50  # seconds between map sync keepalive calls
 MAP_SYNC_DURATION: Final = 60  # seconds robot firmware safety watchdog duration
-DEFAULT_POLL_INTERVAL: Final = 30  # seconds (fallback)
 DEFAULT_POLL_INTERVAL_ACTIVE: Final = 30  # seconds when vacuum is active
 DEFAULT_POLL_INTERVAL_IDLE: Final = 120  # seconds when vacuum is docked/idle
 REQUEST_TIMEOUT: Final = 15  # seconds
@@ -410,7 +401,6 @@ SERVICE_SET_WATER_LEVEL: Final = "set_water_flow"
 SERVICE_SET_MOP_MODE: Final = "set_mop_mode"
 SERVICE_REFRESH_ROOMS: Final = "refresh_rooms"
 SERVICE_SYNC_MAP: Final = "sync_map"
-SERVICE_GOTO_LOCATION: Final = "goto_location"
 SERVICE_SET_NO_GO_ZONES: Final = "set_no_go_zones"
 SERVICE_SET_SCHEDULE: Final = "set_schedule"
 SERVICE_DELETE_SCHEDULE: Final = "delete_schedule"
@@ -425,8 +415,6 @@ ATTR_MOP_MODE: Final = "mop_mode"
 ATTR_ZONES: Final = "zones"
 ATTR_MODE: Final = "mode"
 ATTR_CONSUMABLE_TYPE: Final = "consumable_type"
-ATTR_X: Final = "x"
-ATTR_Y: Final = "y"
 ATTR_ENTITY_ID: Final = "entity_id"
 ATTR_TIME: Final = "time"
 ATTR_DAYS: Final = "days"
@@ -466,20 +454,14 @@ SERVICE_STOP_MOP_DRY: Final = "StopDryMop"
 SERVICE_GET_STATION_INFO: Final = "GetStationInfo"
 SERVICE_SET_FROM_MAP: Final = "SetFromMap"
 SERVICE_RECOVER_RECORDED_MAP: Final = "RecoverRecordedMap"
-SERVICE_SAVE_MAP: Final = "saveMap"
 SERVICE_DELETE_MAP: Final = "deleteMap"
 SERVICE_DELETE_RECORDED_MAP: Final = "DeleteRecordedMap"
 SERVICE_RENAME_RECORDED_MAP: Final = "RenameRecordedMap"
-SERVICE_REMOTE_CONTROL_MODE: Final = "openOrClooseRemotecontrol"
-SERVICE_SEND_REMOTE_CONTROL: Final = "sendRemotecontrolWithHeadwayValue"
-SERVICE_CUSTOM_CLEAN: Final = "StartFullhouseCustomClean"
 
 # --- Shadow Properties ---
 PROP_CHILD_LOCK: Final = "childLock"
 PROP_CARPET_MODE: Final = "carpetMode"
 PROP_NOT_DISTURB: Final = "notDisturb"
-PROP_MOP_WASH_INTERVAL: Final = "mopWashInterval"
-PROP_DUST_COLLECTION: Final = "dustCollectionMode"
 
 # --- Additional REST Endpoints ---
 EP_GET_DSL: Final = "/v1/iot/product/get_dsl"
@@ -491,9 +473,7 @@ SERVICE_DRY_MOP: Final = "dry_mop"
 SERVICE_SET_CARPET_AREAS: Final = "set_carpet_areas"
 SERVICE_CLEAR_CARPET_AREAS: Final = "clear_carpet_areas"
 SERVICE_SWITCH_FLOOR_MAP: Final = "switch_floor_map"
-SERVICE_SAVE_FLOOR_MAP: Final = "save_floor_map"
 SERVICE_DELETE_FLOOR_MAP: Final = "delete_floor_map"
-SERVICE_CUSTOM_CLEAN_SEQUENCING: Final = "custom_clean_sequencing"
 SERVICE_REMOTE_CONTROL_DRIVE: Final = "remote_control_drive"
 SERVICE_ADD_NO_GO_ZONE: Final = "add_no_go_zone"
 SERVICE_DELETE_NO_GO_ZONE: Final = "delete_no_go_zone"
@@ -502,11 +482,9 @@ SERVICE_CLEAR_NO_GO_ZONES: Final = "clear_no_go_zones"
 SERVICE_CLEAR_NO_MOP_ZONES: Final = "clear_no_mop_zones"
 
 ATTR_MAP_ID: Final = "map_id"
-ATTR_MAP_NAME: Final = "map_name"
 ATTR_DIRECTION: Final = "direction"
 ATTR_SPEED: Final = "speed"
 ATTR_DURATION: Final = "duration"
-ATTR_CLEAN_ORDER: Final = "clean_order"
 ATTR_CARPETS: Final = "carpets"
 ATTR_ZONE_TYPE: Final = "zone_type"
 ATTR_INDEX: Final = "index"
