@@ -187,7 +187,9 @@ def _normalize_no_go_zone(zone: dict[str, Any], index: int = 0) -> dict[str, Any
 
     if active in AREA_ACTIVE_CLEANING_TYPES or raw_type in ("normal", "depth", "clean", "zone"):
         return {}
-    if raw_type in ("no_go", "forbid", "sweep"):
+    if raw_type == "carpet_rect":
+        z_type = "carpet_rect"
+    elif raw_type in ("no_go", "forbid", "sweep"):
         z_type = "forbid"
     elif raw_type in ("no_mop", "mop"):
         z_type = "mop"
@@ -280,6 +282,89 @@ def _areas_for_write(
     return preserved + list(zones)
 
 
+def _normalize_carpet_entry(raw: Any) -> dict[str, Any] | None:
+    """Normalize a carpet polygon from [x1,y1,x2,y2], dict, or GeoJSON Polygon."""
+    if isinstance(raw, (list, tuple)) and len(raw) >= 4:
+        try:
+            x1, y1, x2, y2 = float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3])
+            return {
+                "points": [
+                    int(round(min(x1, x2))),
+                    int(round(min(y1, y2))),
+                    int(round(max(x1, x2))),
+                    int(round(max(y1, y2))),
+                ]
+            }
+        except (ValueError, TypeError):
+            return None
+    if isinstance(raw, dict):
+        pts = raw.get("points")
+        if isinstance(pts, (list, tuple)) and len(pts) >= 4:
+            try:
+                x1, y1, x2, y2 = float(pts[0]), float(pts[1]), float(pts[2]), float(pts[3])
+                return {
+                    **raw,
+                    "points": [
+                        int(round(min(x1, x2))),
+                        int(round(min(y1, y2))),
+                        int(round(max(x1, x2))),
+                        int(round(max(y1, y2))),
+                    ],
+                }
+            except (ValueError, TypeError):
+                return None
+        coords = raw.get("coordinates")
+        if isinstance(coords, list) and coords:
+            ring = (
+                coords[0]
+                if isinstance(coords[0], list)
+                and coords[0]
+                and isinstance(coords[0][0], (list, tuple))
+                else coords
+            )
+            xs = [float(p[0]) for p in ring if isinstance(p, (list, tuple)) and len(p) >= 2]
+            ys = [float(p[1]) for p in ring if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if xs and ys:
+                return {
+                    "points": [
+                        int(round(min(xs))),
+                        int(round(min(ys))),
+                        int(round(max(xs))),
+                        int(round(max(ys))),
+                    ]
+                }
+        if all(k in raw for k in ("x1", "y1", "x2", "y2")):
+            try:
+                float(raw["x1"]), float(raw["y1"]), float(raw["x2"]), float(raw["y2"])
+                return dict(raw)
+            except (ValueError, TypeError):
+                return None
+    return None
+
+
+def _carpet_points(c: Any) -> list[int] | None:
+    """Extract canonical [min_x, min_y, max_x, max_y] points from a carpet entry."""
+    norm = _normalize_carpet_entry(c)
+    if norm is None:
+        return None
+    if isinstance(norm.get("points"), list) and len(norm["points"]) >= 4:
+        return norm["points"]
+    if all(k in norm for k in ("x1", "y1", "x2", "y2")):
+        x1, y1, x2, y2 = (
+            float(norm["x1"]),
+            float(norm["y1"]),
+            float(norm["x2"]),
+            float(norm["y2"]),
+        )
+        return [
+            int(round(min(x1, x2))),
+            int(round(min(y1, y2))),
+            int(round(max(x1, x2))),
+            int(round(max(y1, y2))),
+        ]
+    return None
+
+
 def _set_device_areas(dev: Any, zones: list[dict[str, Any]]) -> None:
     """Publish a locally acknowledged area list on the device and its map info.
 
@@ -347,6 +432,9 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         self._missing_device_counts: dict[str, int] = {}
         self._session_refresh_lock: asyncio.Lock = asyncio.Lock()
         self._unsupported_station_info: set[str] = set()
+        self._map_fetch_locks: dict[str, asyncio.Lock] = {}
+        self._last_map_fetch_failure: dict[str, float] = {}
+        self._pending_floor_switch: dict[str, tuple[str, float]] = {}
         self._rooms_cache: dict[str, list[BotslabRoom]] = {}
         self._map_cache: dict[str, bytes] = {}
         self._last_rendered_pose: dict[str, list[float] | None] = {}
@@ -444,6 +532,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             "_pending_area_writes",
             "_active_room_order",
             "_missing_device_counts",
+            "_last_map_fetch_failure",
+            "_pending_floor_switch",
         ):
             cache = getattr(self, attr, None)
             if isinstance(cache, dict):
@@ -722,13 +812,23 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 clean_id = str(live_map.get("cleanId") or clean_id)
                 raw_map_id = str(live_map.get("mapId") or raw_map_id)
             map_id = raw_map_id if (raw_map_id and raw_map_id != "0") else clean_id
+            pending_floor = getattr(self, "_pending_floor_switch", None)
+            if isinstance(pending_floor, dict) and sn in pending_floor:
+                target_floor_id, floor_deadline = pending_floor[sn]
+                if map_id and map_id == target_floor_id:
+                    pending_floor.pop(sn, None)
+                elif time.monotonic() < floor_deadline:
+                    # Cloud shadow hasn't published the new floor yet; avoid bouncing UI back
+                    map_id = target_floor_id
+                else:
+                    pending_floor.pop(sn, None)
             last_map_map = getattr(self, "_last_map_id", None)
             if last_map_map is not None:
                 if map_id:
                     previous_map_id = last_map_map.get(sn)
                     if previous_map_id and previous_map_id != map_id:
                         _LOGGER.info(
-                            "Floor map changed for %s (%s -> %s); invalidating map cache",
+                            "Floor map changed for %s (%s -> %s); invalidating floor caches",
                             sn,
                             previous_map_id,
                             map_id,
@@ -737,6 +837,8 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                         self._cleaning_paths.pop(sn, None)
                         self._saved_no_go_zones.pop(sn, None)
                         self._pending_area_writes.pop(sn, None)
+                        self._saved_carpets.pop(sn, None)
+                        self._active_room_order.pop(sn, None)
                     last_map_map[sn] = map_id
                 elif sn in last_map_map:
                     map_id = last_map_map[sn]
@@ -864,14 +966,6 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                 except Exception as err:
                     _LOGGER.debug("Cleaning track fetch error for %s: %s", sn, err)
 
-            pose_changed = False
-            last_pose = self._last_rendered_pose.get(sn)
-            if robot_pose is not None:
-                if last_pose is None or any(
-                    abs(a - b) > 5 for a, b in zip(robot_pose[:2], last_pose[:2])
-                ):
-                    pose_changed = True
-
             dev_map_info = self.api.get_cached_map_info(sn)
 
             is_zone_cleaning = (
@@ -880,9 +974,10 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             )
 
             if self.enable_map:
+                # Robot icon is drawn as an SVG overlay by the card (draw_robot=False), so
+                # tiny docked pose jitter does not require re-rendering the PNG.
                 if (
                     dev_is_active
-                    or pose_changed
                     or (sn not in self._map_cache)
                     or (dev_map_info is None)
                 ):
@@ -1501,14 +1596,25 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                     if getattr(self, "_auth_failed", False):
                         break
                     await asyncio.sleep(interval)
-                    self.clear_map_cache(sn)
+                    if attempt == 1 or not target_id:
+                        self.clear_map_cache(sn)
                     await self.async_refresh()
                     dev = self.data.get(sn) if self.data else None
                     new_version = self._map_version.get(sn, 0)
-                    cur_id = str(dev.current_map_id or dev.clean_id or "").strip() if dev else ""
+                    cur_ids = {
+                        str(v).strip()
+                        for v in (
+                            (dev.current_map_id if dev else ""),
+                            (dev.clean_id if dev else ""),
+                        )
+                        if v and str(v).strip()
+                    }
                     has_image = bool(dev and dev.map_image_bytes)
                     if target_id:
-                        if has_image and cur_id == target_id:
+                        if target_id in cur_ids:
+                            if not has_image:
+                                self.clear_map_cache(sn)
+                                await self.async_refresh()
                             _LOGGER.debug(
                                 "Floor map %s ready for %s at attempt %d",
                                 target_id,
@@ -1633,11 +1739,79 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             self._map_cache.pop(sn, None)
             self._last_rendered_pose.pop(sn, None)
             self._rooms_cache.pop(sn, None)
+            if isinstance(getattr(self, "_last_map_fetch_failure", None), dict):
+                self._last_map_fetch_failure.pop(sn, None)
         else:
             self._map_cache.clear()
             self._last_rendered_pose.clear()
             self._rooms_cache.clear()
+            if isinstance(getattr(self, "_last_map_fetch_failure", None), dict):
+                self._last_map_fetch_failure.clear()
         self.api.clear_map_cache(sn)
+
+    async def async_fetch_map_on_demand(self, sn: str) -> bytes | None:
+        """Single-flight on-demand map fetch for camera entities with failure backoff."""
+        if not self.enable_map or self._auth_failed:
+            return None
+        dev = self.data.get(sn) if self.data else None
+        if dev is None:
+            return None
+        if dev.map_image_bytes:
+            return dev.map_image_bytes
+
+        now_mono = time.monotonic()
+        last_fail = self._last_map_fetch_failure.get(sn, 0.0)
+        if last_fail and (now_mono - last_fail) < 15.0:
+            return None
+
+        lock = self._map_fetch_locks.setdefault(sn, asyncio.Lock())
+        async with lock:
+            dev = self.data.get(sn) if self.data else None
+            if dev is None:
+                return None
+            if dev.map_image_bytes:
+                return dev.map_image_bytes
+            now_mono = time.monotonic()
+            last_fail = self._last_map_fetch_failure.get(sn, 0.0)
+            if last_fail and (now_mono - last_fail) < 15.0:
+                return None
+
+            is_active = dev.status in ACTIVE_STATUSES
+            ws = str((dev.props or {}).get("WorkingStatus", "")).strip().lower()
+            is_zone_cleaning = ws in ("3", "cleaninzones")
+            try:
+                map_bytes = await self.api.get_live_map(
+                    sn,
+                    dev.product_key,
+                    robot_pose=dev.robot_pose,
+                    cleaning_path=dev.cleaning_path,
+                    is_active=is_active,
+                    is_zone_cleaning=is_zone_cleaning,
+                )
+            except Exception as err:  # noqa: BLE001
+                self._last_map_fetch_failure[sn] = time.monotonic()
+                _LOGGER.debug("On-demand map fetch failed for %s: %s", sn, err)
+                return None
+
+            if not map_bytes:
+                self._last_map_fetch_failure[sn] = time.monotonic()
+                return None
+
+            self._last_map_fetch_failure.pop(sn, None)
+            map_info = self.api.get_cached_map_info(sn)
+            if map_info is not None and sn in self._pending_area_writes:
+                pending_zones = list(self._saved_no_go_zones.get(sn, []))
+                map_info = replace(map_info, no_go_zones=pending_zones)
+
+            dev.map_image_bytes = map_bytes
+            dev.map_info = map_info
+            if map_info and map_info.rooms:
+                dev.rooms = map_info.rooms
+                self._rooms_cache[sn] = map_info.rooms
+            if self._map_cache.get(sn) != map_bytes:
+                self._map_version[sn] = self._map_version.get(sn, 0) + 1
+            self._map_cache[sn] = map_bytes
+            return map_bytes
 
     async def async_empty_dust_bin(self, sn: str) -> None:
         """Trigger base station dust collection."""
@@ -1676,41 +1850,40 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             if dev.saved_carpets:
                 await self.async_set_carpet_areas(sn, dev.saved_carpets)
 
-    async def async_set_carpet_areas(self, sn: str, carpets: list[dict[str, Any]]) -> None:
+    async def async_set_carpet_areas(self, sn: str, carpets: list[Any]) -> None:
         """Store virtual carpet polygons and bridge to no-go zones when mopping."""
+        normalized_carpets = [
+            c for item in (carpets or [])
+            if (c := _normalize_carpet_entry(item)) is not None
+        ]
         old_carpets = self._saved_carpets.get(sn, [])
-        self._saved_carpets[sn] = carpets
+        self._saved_carpets[sn] = normalized_carpets
         dev = self.data.get(sn) if self.data else None
         if dev:
-            dev.saved_carpets = carpets
+            dev.saved_carpets = normalized_carpets
             if dev.current_map_id:
-                # Helper to check if a zone matches a saved carpet
-                def _matches_carpet(z: dict[str, Any], c_list: list[dict[str, Any]]) -> bool:
+                def _matches_carpet(z: dict[str, Any], c_list: list[Any]) -> bool:
                     if z.get("type") != "mop":
                         return False
                     z_pts = z.get("points")
                     for c in c_list:
-                        c_pts = c.get("points") or [c.get("x1", 0), c.get("y1", 0), c.get("x2", 0), c.get("y2", 0)]
-                        if z_pts == c_pts:
+                        c_pts = _carpet_points(c)
+                        if c_pts is not None and z_pts == c_pts:
                             return True
                     return False
 
-                # Retain existing user non-carpet forbidden zones
                 existing_zones = [
                     z for z in dev.no_go_zones
                     if not _matches_carpet(z, old_carpets)
                 ]
                 if dev.carpet_mode == 1 and dev.mop_mode in ("vacuum_and_mop", "mop_only"):
                     carpet_places = [
-                        {
-                            "type": "mop",
-                            "points": c.get("points") or [c.get("x1", 0), c.get("y1", 0), c.get("x2", 0), c.get("y2", 0)],
-                        }
-                        for c in carpets
+                        {"type": "mop", "points": pts}
+                        for c in normalized_carpets
+                        if (pts := _carpet_points(c)) is not None
                     ]
                     to_send = existing_zones + carpet_places
                 else:
-                    # In dry vacuum mode or boost/ignore mode: remove virtual carpet no-mop zones
                     to_send = existing_zones
                 try:
                     await self.api.set_no_go_zones(
@@ -1719,8 +1892,6 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
                         dev.current_map_id,
                         _areas_for_write(dev, to_send),
                     )
-                    # Remember the acknowledged list so the UI does not show stale areas
-                    # until the robot re-uploads its map package.
                     written = [
                         norm
                         for i, z in enumerate(to_send)
@@ -1744,13 +1915,13 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         if dev:
             dev.saved_carpets = []
             if dev.current_map_id:
-                def _matches_carpet(z: dict[str, Any], c_list: list[dict[str, Any]]) -> bool:
+                def _matches_carpet(z: dict[str, Any], c_list: list[Any]) -> bool:
                     if z.get("type") != "mop":
                         return False
                     z_pts = z.get("points")
                     for c in c_list:
-                        c_pts = c.get("points") or [c.get("x1", 0), c.get("y1", 0), c.get("x2", 0), c.get("y2", 0)]
-                        if z_pts == c_pts:
+                        c_pts = _carpet_points(c)
+                        if c_pts is not None and z_pts == c_pts:
                             return True
                     return False
 
@@ -1936,9 +2107,15 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             await self.api.switch_floor_map(sn, pk, map_id, map_entry=matched_entry)
         else:
             await self.api.switch_floor_map(sn, pk, map_id)
-        # Drop stale floor caches immediately so old floor polygons/image cannot stick.
+        # Drop stale floor caches immediately so old floor polygons/carpets/image cannot stick.
         self.clear_map_cache(sn)
-        for cache_attr in ("_cleaning_paths", "_saved_no_go_zones", "_pending_area_writes"):
+        for cache_attr in (
+            "_cleaning_paths",
+            "_saved_no_go_zones",
+            "_pending_area_writes",
+            "_saved_carpets",
+            "_active_room_order",
+        ):
             cache = getattr(self, cache_attr, None)
             if isinstance(cache, dict):
                 cache.pop(sn, None)
@@ -1949,8 +2126,12 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             dev.map_info = None
             dev.rooms = []
             dev.no_go_zones = []
+            dev.saved_carpets = []
+            dev.active_segments = []
         if target_id and isinstance(getattr(self, "_last_map_id", None), dict):
             self._last_map_id[sn] = target_id
+        if target_id and isinstance(getattr(self, "_pending_floor_switch", None), dict):
+            self._pending_floor_switch[sn] = (target_id, time.monotonic() + 30.0)
         # Ask the robot to push the newly loaded floor's map package to OSS right away.
         try:
             await self.api.start_sync_map_to_oss(sn, pk, sync_duration=60)

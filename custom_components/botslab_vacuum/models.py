@@ -63,11 +63,15 @@ def simplify_points(
     return res
 
 
+def _json_utf8_size(obj: dict[str, Any]) -> int:
+    """Return UTF-8 encoded byte length of JSON payload (matching HA Recorder limit)."""
+    return len(json.dumps(obj, default=str, ensure_ascii=False).encode("utf-8"))
+
+
 def ensure_safe_attribute_size(attrs: dict[str, Any], max_bytes: int = 14000) -> dict[str, Any]:
-    """Ensure state attributes do not exceed Home Assistant's 16384 byte recorder limit."""
+    """Ensure state attributes do not exceed Home Assistant's 16384 byte limit (UTF-8 bytes)."""
     try:
-        payload = json.dumps(attrs, default=str)
-        if len(payload) <= max_bytes:
+        if _json_utf8_size(attrs) <= max_bytes:
             return attrs
     except Exception:
         return attrs
@@ -77,17 +81,17 @@ def ensure_safe_attribute_size(attrs: dict[str, Any], max_bytes: int = 14000) ->
     # Step 1: Remove redundant 'path' alias if both 'cleaning_path' and 'path' exist
     if "path" in trimmed and "cleaning_path" in trimmed:
         del trimmed["path"]
-        if len(json.dumps(trimmed, default=str)) <= max_bytes:
+        if _json_utf8_size(trimmed) <= max_bytes:
             return trimmed
 
     # Step 2: Remove cleaning trajectories from attributes (rendered map image already shows it)
     if "cleaning_path" in trimmed:
         del trimmed["cleaning_path"]
-        if len(json.dumps(trimmed, default=str)) <= max_bytes:
+        if _json_utf8_size(trimmed) <= max_bytes:
             return trimmed
     if "path" in trimmed:
         del trimmed["path"]
-        if len(json.dumps(trimmed, default=str)) <= max_bytes:
+        if _json_utf8_size(trimmed) <= max_bytes:
             return trimmed
 
     # Step 3: Simplify rooms outlines further if rooms exist
@@ -101,7 +105,7 @@ def ensure_safe_attribute_size(attrs: dict[str, Any], max_bytes: int = 14000) ->
             else:
                 smaller_rooms.append(r)
         trimmed["rooms"] = smaller_rooms
-        if len(json.dumps(trimmed, default=str)) <= max_bytes:
+        if _json_utf8_size(trimmed) <= max_bytes:
             return trimmed
 
     # Step 4: Drop outline from available_rooms if present in vacuum entity
@@ -110,7 +114,7 @@ def ensure_safe_attribute_size(attrs: dict[str, Any], max_bytes: int = 14000) ->
             {k: v for k, v in r.items() if k != "outline"} if isinstance(r, dict) else r
             for r in trimmed["available_rooms"]
         ]
-        if len(json.dumps(trimmed, default=str)) <= max_bytes:
+        if _json_utf8_size(trimmed) <= max_bytes:
             return trimmed
 
     # Step 5: Fallback - drop outlines from rooms, keeping labels, ids & centroids
@@ -124,6 +128,15 @@ def ensure_safe_attribute_size(attrs: dict[str, Any], max_bytes: int = 14000) ->
             else:
                 fallback_rooms.append(r)
         trimmed["rooms"] = fallback_rooms
+        if _json_utf8_size(trimmed) <= max_bytes:
+            return trimmed
+
+    # Step 6: Hard safety clamp - drop non-essential bulk keys in priority order
+    for bulk_key in ("no_go_zones", "clean_zones", "zones", "maps", "available_rooms", "rooms"):
+        if bulk_key in trimmed:
+            del trimmed[bulk_key]
+            if _json_utf8_size(trimmed) <= max_bytes:
+                return trimmed
 
     return trimmed
 
@@ -295,6 +308,9 @@ class BotslabMapInfo:
     flip_y: bool = True
     image_width: int = 0
     image_height: int = 0
+    _cached_room_attrs: tuple[tuple[int, int], list[dict[str, Any]]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     def rendered_size(self) -> tuple[int, int]:
         """Return rendered PNG (width, height) accounting for crop and 2048px cap scaling."""
@@ -391,7 +407,11 @@ class BotslabMapInfo:
         ]
 
     def room_attributes(self) -> list[dict[str, Any]]:
-        """Return room outlines in the shape Lovelace map cards expect."""
+        """Return room outlines in the shape Lovelace map cards expect (memoized per room list)."""
+        cache_key = (id(self.rooms), len(self.rooms))
+        cached = getattr(self, "_cached_room_attrs", None)
+        if cached is not None and cached[0] == cache_key:
+            return [dict(item) for item in cached[1]]
         attrs: list[dict[str, Any]] = []
         for room in self.rooms:
             if len(room.outline) < 3:
@@ -406,7 +426,11 @@ class BotslabMapInfo:
                     "icon": {"name": "mdi:floor-plan", "x": cx, "y": cy},
                 }
             )
-        return attrs
+        try:
+            self._cached_room_attrs = (cache_key, attrs)
+        except AttributeError:
+            pass
+        return [dict(item) for item in attrs]
 
 
 @dataclass(slots=True)

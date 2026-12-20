@@ -44,7 +44,8 @@
     "abort": {
       "already_configured": "Bu hesap zaten yapılandırılmış.",
       "reauth_successful": "Oturum başarıyla yenilendi.",
-      "reconfigure_successful": "Yeniden yapılandırma başarıyla tamamlandı."
+      "reconfigure_successful": "Yeniden yapılandırma başarıyla tamamlandı.",
+      "unique_id_mismatch": "Giriş yapılan hesap mevcut yapılandırma kaydıyla eşleşmiyor."
     }
   },
   "options": {

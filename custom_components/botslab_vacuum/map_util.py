@@ -485,7 +485,9 @@ def render_map_advanced(
             return ((tx - cmin) * sx, (rmax - cy) * sy)
         return ((tx - cmin) * sx, (cy - rmin) * sy)
 
-    # 3. Create Layer 1: Floor Background Canvas
+    # 3. Crop occupancy grid BEFORE building RGBA floor and obstacle masks (saves CPU/RAM)
+    cropped_lflip = lflip.crop((left, upper, right, lower))
+
     floor_lut_r = bytearray(256)
     floor_lut_g = bytearray(256)
     floor_lut_b = bytearray(256)
@@ -496,15 +498,13 @@ def render_map_advanced(
     floor_rgba = Image.merge(
         "RGBA",
         (
-            lflip.point(bytes(floor_lut_r)),
-            lflip.point(bytes(floor_lut_g)),
-            lflip.point(bytes(floor_lut_b)),
-            lflip.point(bytes(floor_lut_a)),
+            cropped_lflip.point(bytes(floor_lut_r)),
+            cropped_lflip.point(bytes(floor_lut_g)),
+            cropped_lflip.point(bytes(floor_lut_b)),
+            cropped_lflip.point(bytes(floor_lut_a)),
         ),
     )
-    crop_floor = floor_rgba.crop((left, upper, right, lower)).resize(
-        (crop_w, crop_h), Image.NEAREST
-    )
+    crop_floor = floor_rgba.resize((crop_w, crop_h), Image.NEAREST)
 
     # 4. Create Layer 2: Room Fills Canvas (Drawn ON TOP of floor, but UNDER obstacles)
     room_layer = Image.new("RGBA", (crop_w, crop_h), (0, 0, 0, 0))
@@ -531,10 +531,7 @@ def render_map_advanced(
     base_canvas = Image.alpha_composite(crop_floor, room_layer)
 
     # 5. Create Layer 3: OBSTACLES & WALLS (STAMPED ON TOP)
-    raw_obstacle_mask = (
-        lflip.point(lambda v: 255 if v == 0 else 0)
-        .crop((left, upper, right, lower))
-    )
+    raw_obstacle_mask = cropped_lflip.point(lambda v: 255 if v == 0 else 0)
     scaled_obstacle_mask = raw_obstacle_mask.resize((crop_w, crop_h), Image.NEAREST)
     dilated_obstacle_mask = (
         scaled_obstacle_mask.filter(ImageFilter.MaxFilter(size=3))
@@ -546,6 +543,9 @@ def render_map_advanced(
     final_canvas = Image.composite(obstacle_layer, base_canvas, dilated_obstacle_mask)
     draw = ImageDraw.Draw(final_canvas, "RGBA")
 
+    line_w = max(1, int(stroke_scale // 2))
+    wall_w = max(2, int(round(stroke_scale)))
+
     # 6. Draw Carpet Areas (if available)
     for carpet in carpets or []:
         v = (
@@ -556,7 +556,7 @@ def render_map_advanced(
         if len(v) >= 3:
             poly = [w2p(pt[0], pt[1]) for pt in v]
             draw.polygon(poly, fill=C_CARPET_FILL)
-            draw.line(poly + [poly[0]], fill=C_CARPET_BORDER, width=max(1, scale // 2))
+            draw.line(poly + [poly[0]], fill=C_CARPET_BORDER, width=line_w)
 
     # 7. Draw Active Cleaning Zones (Area Clean)
     for zone in clean_zones or []:
@@ -568,7 +568,7 @@ def render_map_advanced(
         if len(v) >= 3:
             poly = [w2p(pt[0], pt[1]) for pt in v]
             draw.polygon(poly, fill=C_ZONE_FILL)
-            draw.line(poly + [poly[0]], fill=C_ZONE_LINE, width=max(1, scale // 2))
+            draw.line(poly + [poly[0]], fill=C_ZONE_LINE, width=line_w)
 
     # 8. Draw No-Go Zones (Forbidden Areas), No-Mop Zones & Virtual Walls
     C_MOP_NOGO_FILL = (56, 189, 248, 65)
@@ -588,17 +588,15 @@ def render_map_advanced(
             ztype = "wall"
 
         v = zone.get("vertexs") or zone.get("points") or []
-        # Virtual walls are stored as two real vertices plus [0, 0] padding points.
-        # Drop the padding before drawing, otherwise the "wall" becomes a polygon
-        # running through the map origin.
-        if isinstance(v, list) and v and isinstance(v[0], (list, tuple)):
-            v = [pt for pt in v if not (len(pt) >= 2 and pt[0] == 0 and pt[1] == 0)]
-
         if ztype == "wall":
+            # Virtual walls are stored as two real vertices plus [0, 0] padding points.
+            # Only strip [0, 0] for virtual walls so rectangles touching (0, 0) stay intact.
+            if isinstance(v, list) and v and isinstance(v[0], (list, tuple)):
+                v = [pt for pt in v if not (len(pt) >= 2 and pt[0] == 0 and pt[1] == 0)]
             if len(v) >= 2 and isinstance(v[0], (list, tuple)):
                 p1 = w2p(v[0][0], v[0][1])
                 p2 = w2p(v[1][0], v[1][1])
-                draw.line([p1, p2], fill=C_WALL_LINE, width=max(2, scale))
+                draw.line([p1, p2], fill=C_WALL_LINE, width=wall_w)
             continue
 
         fill_col = C_MOP_NOGO_FILL if ztype == "mop" else C_NOGO_FILL
@@ -609,20 +607,20 @@ def render_map_advanced(
             p2 = w2p(v[2], v[3])
             rect = [p1, (p2[0], p1[1]), p2, (p1[0], p2[1])]
             draw.polygon(rect, fill=fill_col)
-            draw.line(rect + [rect[0]], fill=line_col, width=max(1, scale // 2))
+            draw.line(rect + [rect[0]], fill=line_col, width=line_w)
         elif len(v) >= 3 and isinstance(v[0], (list, tuple)):
             poly = [w2p(pt[0], pt[1]) for pt in v]
             draw.polygon(poly, fill=fill_col)
-            draw.line(poly + [poly[0]], fill=line_col, width=max(1, scale // 2))
+            draw.line(poly + [poly[0]], fill=line_col, width=line_w)
         elif len(v) == 2 and isinstance(v[0], (list, tuple)):
             p1 = w2p(v[0][0], v[0][1])
             p2 = w2p(v[1][0], v[1][1])
-            draw.line([p1, p2], fill=line_col, width=max(2, scale))
+            draw.line([p1, p2], fill=line_col, width=wall_w)
 
     # 9. Draw Charging Dock Station
     if dock_pos and len(dock_pos) >= 2:
         dx, dy = w2p(dock_pos[0], dock_pos[1])
-        s = max(6, scale * 2)
+        s = max(6.0, stroke_scale * 2.0)
         draw.rectangle(
             [dx - s, dy - s * 0.7, dx + s, dy + s * 0.7],
             fill=C_DOCK,
@@ -636,6 +634,7 @@ def render_map_advanced(
         )
 
     # 10. Draw Live Cleaning Trajectory / Path
+    path_w = max(2, line_w)
     if cleaning_path and len(cleaning_path) >= 2:
         seg: list[tuple[float, float]] = []
         last_pt: tuple[float, float] | None = None
@@ -647,12 +646,12 @@ def render_map_advanced(
                 # If distance > 4000mm (4 meters) between consecutive points, break segment
                 if (px - last_pt[0]) ** 2 + (py - last_pt[1]) ** 2 > 16_000_000:
                     if len(seg) >= 2:
-                        draw.line(seg, fill=C_PATH, width=max(2, scale // 2), joint="curve")
+                        draw.line(seg, fill=C_PATH, width=path_w, joint="curve")
                     seg = []
             seg.append(w2p(px, py))
             last_pt = (px, py)
         if len(seg) >= 2:
-            draw.line(seg, fill=C_PATH, width=max(2, scale // 2), joint="curve")
+            draw.line(seg, fill=C_PATH, width=path_w, joint="curve")
 
     # 11. Draw Live Robot Position & Directional Arrow
     if draw_robot and robot_pose and len(robot_pose) >= 2:

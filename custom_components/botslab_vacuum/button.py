@@ -13,12 +13,12 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice
 
 _LOGGER = logging.getLogger(__name__)
 
-PARALLEL_UPDATES: Final = 0
+PARALLEL_UPDATES: Final = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,17 +107,20 @@ async def async_setup_entry(
 ) -> None:
     """Set up Botslab button entities."""
     coordinator = entry.runtime_data.coordinator
-    entities = []
-    for device in coordinator.data.values():
-        for desc in BUTTON_DESCRIPTIONS:
-            entities.append(BotslabButton(coordinator, device, desc))
+
+    def _build_for_device(device: BotslabVacuumDevice) -> list[ButtonEntity]:
+        entities: list[ButtonEntity] = [
+            BotslabButton(coordinator, device, desc) for desc in BUTTON_DESCRIPTIONS
+        ]
         if device.has_dust_collection:
             entities.append(BotslabButton(coordinator, device, BASE_STATION_BUTTONS[0]))
         if device.has_mop_wash:
             entities.append(BotslabButton(coordinator, device, BASE_STATION_BUTTONS[1]))
         if device.has_mop_drying:
             entities.append(BotslabButton(coordinator, device, BASE_STATION_BUTTONS[2]))
-    async_add_entities(entities)
+        return entities
+
+    register_dynamic_entities(entry, coordinator, async_add_entities, _build_for_device)
 
 
 class BotslabButton(BotslabVacuumEntity, ButtonEntity):

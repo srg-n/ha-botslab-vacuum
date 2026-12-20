@@ -26,12 +26,12 @@ from .const import (
     describe_error,
 )
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice, ensure_safe_attribute_size, floor_map_entries, simplify_points
 
 _LOGGER = logging.getLogger(__name__)
 
-PARALLEL_UPDATES: Final = 0
+PARALLEL_UPDATES: Final = 1
 
 # Battery is deliberately absent. Home Assistant 2026.10 removed
 # VacuumEntityFeature.BATTERY and dropped battery_level from
@@ -66,11 +66,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up Botslab vacuum entities from config entry."""
     coordinator = entry.runtime_data.coordinator
-    entities = [
-        BotslabVacuumRobot(coordinator, device)
-        for device in coordinator.data.values()
-    ]
-    async_add_entities(entities)
+    register_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda device: [BotslabVacuumRobot(coordinator, device)],
+    )
 
 
 class BotslabVacuumRobot(BotslabVacuumEntity, StateVacuumEntity):
@@ -78,11 +79,28 @@ class BotslabVacuumRobot(BotslabVacuumEntity, StateVacuumEntity):
 
     _attr_supported_features = _FEATURES
     _attr_fan_speed_list = FAN_SPEEDS
+    _unrecorded_attributes = frozenset(
+        {
+            "available_rooms",
+            "cleaning_path",
+            "no_go_zones",
+            "maps",
+            "current_location",
+            "robot_pose",
+            "dock_position",
+            "active_segments",
+            "ap",
+        }
+    )
 
     def __init__(self, coordinator: BotslabVacuumCoordinator, device: BotslabVacuumDevice) -> None:
         super().__init__(coordinator, device)
         self._attr_unique_id = f"{device.device_name}_vacuum"
         self._attr_name = None  # Inherit device name
+        self._cached_path_key: tuple[int, int] | None = None
+        self._cached_simple_path: list[list[int]] = []
+        self._cached_rooms_key: tuple[int, int] | None = None
+        self._cached_rooms_attrs: list[dict[str, Any]] = []
 
     @property
     def activity(self) -> VacuumActivity | None:
@@ -179,7 +197,7 @@ class BotslabVacuumRobot(BotslabVacuumEntity, StateVacuumEntity):
             "clean_id": dev.clean_id,
             "clean_sub_status": dev.clean_sub_status,
             "current_location": dev.current_location,
-            "cleaning_path": simplify_points(dev.cleaning_path, epsilon=100.0, max_points=100) if dev.cleaning_path else [],
+            "cleaning_path": self._simplified_path(dev.cleaning_path),
             "robot_pose": dev.robot_pose,
             "dock_position": dev.dock_position,
             "no_go_zones": dev.no_go_zones,
@@ -191,18 +209,38 @@ class BotslabVacuumRobot(BotslabVacuumEntity, StateVacuumEntity):
                 dev.raw_error_code,
                 dev.error_message,
             ),
-            "available_rooms": [
+            "available_rooms": self._available_rooms_attrs(dev.rooms),
+            "serial_number": dev.device_name,
+            "product_key": dev.product_key,
+        }
+        return ensure_safe_attribute_size(attrs)
+
+    def _simplified_path(self, raw_path: list[list[int]] | None) -> list[list[int]]:
+        """Memoize RDP path simplification per snapshot list identity + length."""
+        if not raw_path:
+            return []
+        key = (id(raw_path), len(raw_path))
+        if self._cached_path_key != key:
+            self._cached_simple_path = simplify_points(raw_path, epsilon=100.0, max_points=100)
+            self._cached_path_key = key
+        return self._cached_simple_path
+
+    def _available_rooms_attrs(self, rooms: list[Any]) -> list[dict[str, Any]]:
+        """Memoize room polygon simplification per snapshot list identity + length."""
+        if not rooms:
+            return []
+        key = (id(rooms), len(rooms))
+        if self._cached_rooms_key != key:
+            self._cached_rooms_attrs = [
                 {
                     "id": r.room_id,
                     "name": r.name,
                     "outline": simplify_points(r.outline, epsilon=50.0, max_points=80),
                 }
-                for r in dev.rooms
-            ],
-            "serial_number": dev.device_name,
-            "product_key": dev.product_key,
-        }
-        return ensure_safe_attribute_size(attrs)
+                for r in rooms
+            ]
+            self._cached_rooms_key = key
+        return self._cached_rooms_attrs
 
     @staticmethod
     def _selected_map_id(dev: BotslabVacuumDevice) -> Any:

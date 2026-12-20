@@ -533,6 +533,18 @@ class BotslabVacuumConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected error during captcha verification: %s", err)
                 errors["base"] = "unknown"
 
+            # If we are re-rendering the captcha form after an error and the previous
+            # captcha image was evicted, fetch a fresh image so the form never renders 404.
+            if errors:
+                view = self._get_or_register_captcha_view()
+                if self.flow_id not in view.captchas:
+                    try:
+                        image_bytes, sc = await async_get_captcha(session, region, m2)
+                        view.store(self.flow_id, image_bytes)
+                        self._captcha_data["sc"] = sc
+                    except Exception as refresh_err:  # noqa: BLE001
+                        _LOGGER.debug("Failed refreshing captcha image after error: %s", refresh_err)
+
         schema = vol.Schema({vol.Required("captcha_code"): TextSelector()})
         ts = int(time.time() * 1000)
         img_url = f"/api/botslab_vacuum/captcha/{self.flow_id}?t={ts}"

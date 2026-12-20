@@ -12,10 +12,10 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice
 
-PARALLEL_UPDATES: Final = 0
+PARALLEL_UPDATES: Final = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -72,7 +72,10 @@ SWITCH_DESCRIPTIONS: tuple[BotslabSwitchEntityDescription, ...] = (
         entity_category=EntityCategory.CONFIG,
         is_on_fn=lambda dev: dev.dnd_enabled,
         set_fn=lambda coord, dev, state: coord.async_set_dnd(
-            dev.device_name, state
+            dev.device_name,
+            state,
+            start=dev.dnd_start or "22:00",
+            end=dev.dnd_end or "08:00",
         ),
     ),
 )
@@ -87,15 +90,18 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
     if coordinator.api.is_legacy_360:
         return
-    entities = []
-    for device in coordinator.data.values():
+
+    def _build_for_device(device: BotslabVacuumDevice) -> list[SwitchEntity]:
+        entities: list[SwitchEntity] = []
         for desc in SWITCH_DESCRIPTIONS:
             if desc.key == "child_lock" and not device.has_child_lock:
                 continue
             if desc.key == "dnd_enabled" and not device.has_dnd:
                 continue
             entities.append(BotslabSwitch(coordinator, device, desc))
-    async_add_entities(entities)
+        return entities
+
+    register_dynamic_entities(entry, coordinator, async_add_entities, _build_for_device)
 
 
 class BotslabSwitch(BotslabVacuumEntity, SwitchEntity):

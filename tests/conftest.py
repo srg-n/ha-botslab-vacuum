@@ -53,6 +53,7 @@ except ModuleNotFoundError:
 
     import homeassistant.const
     homeassistant.const.Platform = Platform
+    homeassistant.const.MATCH_ALL = "*"
 
     import homeassistant.core
     class HomeAssistant:
@@ -136,6 +137,39 @@ except ModuleNotFoundError:
         pass
     homeassistant.components.switch.SwitchEntityDescription = SwitchEntityDescription
     homeassistant.components.switch.SwitchEntity = SwitchEntity
+
+    import homeassistant.components.number
+    @dataclass(frozen=True, kw_only=True)
+    class NumberEntityDescription:
+        key: str = ""
+        translation_key: str | None = None
+        icon: str | None = None
+        native_min_value: float | None = None
+        native_max_value: float | None = None
+        native_step: float | None = None
+        native_unit_of_measurement: str | None = None
+        entity_category: Any = None
+    class NumberEntity:
+        pass
+    homeassistant.components.number.NumberEntityDescription = NumberEntityDescription
+    homeassistant.components.number.NumberEntity = NumberEntity
+
+    import homeassistant.components.sensor
+    @dataclass(frozen=True, kw_only=True)
+    class SensorEntityDescription:
+        key: str = ""
+        translation_key: str | None = None
+        icon: str | None = None
+        device_class: Any = None
+        state_class: Any = None
+        native_unit_of_measurement: str | None = None
+        options: list[str] | None = None
+        entity_category: Any = None
+        entity_registry_enabled_default: bool = True
+    class SensorEntity:
+        pass
+    homeassistant.components.sensor.SensorEntityDescription = SensorEntityDescription
+    homeassistant.components.sensor.SensorEntity = SensorEntity
 
     import homeassistant.helpers.update_coordinator
     class CoordinatorEntity:

@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import STATUS_ERROR, describe_error
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice
 
 PARALLEL_UPDATES: Final = 0
@@ -26,9 +26,11 @@ async def async_setup_entry(
 ) -> None:
     """Set up Botslab binary sensor entities."""
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        BotslabProblemBinarySensor(coordinator, device)
-        for device in coordinator.data.values()
+    register_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda device: [BotslabProblemBinarySensor(coordinator, device)],
     )
 
 

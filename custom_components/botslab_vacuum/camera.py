@@ -18,11 +18,12 @@ from typing import Final
 
 from homeassistant.components.camera import Camera
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice, ensure_safe_attribute_size, simplify_points
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,9 +42,11 @@ async def async_setup_entry(
         # The user turned maps off to save bandwidth and CPU; do not create
         # camera entities that would immediately start fetching again.
         return
-    async_add_entities(
-        BotslabMapCamera(coordinator, device)
-        for device in coordinator.data.values()
+    register_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda device: [BotslabMapCamera(coordinator, device)],
     )
 
 
@@ -52,6 +55,7 @@ class BotslabMapCamera(BotslabVacuumEntity, Camera):
 
     _attr_should_poll = False
     _attr_content_type = "image/png"
+    _unrecorded_attributes = frozenset({MATCH_ALL})
 
     def __init__(
         self,
@@ -145,11 +149,10 @@ class BotslabMapCamera(BotslabVacuumEntity, Camera):
             simp_path = simplify_points(device.cleaning_path, epsilon=100.0, max_points=100)
             attrs["cleaning_path"] = simp_path
             attrs["path"] = simp_path
-        active_no_go = (
-            info.no_go_zones
-            if info.no_go_zones
-            else (device.no_go_zones if device and device.no_go_zones else [])
-        )
+        if device is not None and device.no_go_zones is not None:
+            active_no_go = device.no_go_zones
+        else:
+            active_no_go = info.no_go_zones or []
         attrs["no_go_zones"] = active_no_go
         ws = ""
         if device and device.props:
@@ -170,7 +173,7 @@ class BotslabMapCamera(BotslabVacuumEntity, Camera):
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        """Return the rendered map, fetching it on demand if still missing."""
+        """Return the rendered map, fetching it on demand via single-flight coordinator lock."""
         device = self.device
         if device is None:
             return None
@@ -179,30 +182,10 @@ class BotslabMapCamera(BotslabVacuumEntity, Camera):
         if getattr(self.coordinator, "_auth_failed", False):
             return None
 
-        # The coordinator only fetches maps for active robots or on first
-        # sight. Ask for it directly so a docked robot still shows its map.
-        try:
-            map_bytes = await self.coordinator.api.get_live_map(
-                device.device_name,
-                device.product_key,
-                robot_pose=device.robot_pose,
-                cleaning_path=device.cleaning_path,
-            )
-            if map_bytes:
-                device.map_image_bytes = map_bytes
-                map_info = self.coordinator.api.get_cached_map_info(device.device_name)
-                device.map_info = map_info
-                if map_info and map_info.rooms:
-                    device.rooms = map_info.rooms
-                    self.coordinator._rooms_cache[device.device_name] = map_info.rooms
-                if self.coordinator._map_cache.get(device.device_name) != map_bytes:
-                    self.coordinator._map_version[device.device_name] = (
-                        self.coordinator._map_version.get(device.device_name, 0) + 1
-                    )
-                self.coordinator._map_cache[device.device_name] = map_bytes
-                if getattr(self, "hass", None) is not None and getattr(self, "entity_id", None):
-                    self.async_write_ha_state()
+        fetch_on_demand = getattr(self.coordinator, "async_fetch_map_on_demand", None)
+        if callable(fetch_on_demand):
+            map_bytes = await fetch_on_demand(device.device_name)
+            if map_bytes and getattr(self, "hass", None) is not None and getattr(self, "entity_id", None):
+                self.async_write_ha_state()
             return map_bytes
-        except Exception as err:  # noqa: BLE001 - surfaced through the log
-            _LOGGER.debug("Map fetch for camera %s failed: %s", self._attr_unique_id, err)
-            return None
+        return None

@@ -44,7 +44,8 @@
     "abort": {
       "already_configured": "This account is already configured.",
       "reauth_successful": "Re-authentication was successful.",
-      "reconfigure_successful": "Reconfiguration was successful."
+      "reconfigure_successful": "Reconfiguration was successful.",
+      "unique_id_mismatch": "The account signed into does not match this configuration entry."
     }
   },
   "options": {

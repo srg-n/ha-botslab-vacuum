@@ -19,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import ERROR_CODE_OPTIONS, describe_error, resolve_error_option
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice
 
 PARALLEL_UPDATES: Final = 0
@@ -212,21 +212,25 @@ async def async_setup_entry(
 ) -> None:
     """Set up Botslab sensor entities."""
     coordinator = entry.runtime_data.coordinator
-    entities = []
-    for device in coordinator.data.values():
-        for description in SENSOR_DESCRIPTIONS:
-            entities.append(BotslabSensor(coordinator, device, description))
+
+    def _build_for_device(device: BotslabVacuumDevice) -> list[SensorEntity]:
+        entities: list[SensorEntity] = [
+            BotslabSensor(coordinator, device, description)
+            for description in SENSOR_DESCRIPTIONS
+        ]
         entities.append(BotslabSchedulesSensor(coordinator, device))
         if device.has_base_station:
             entities.append(BotslabSensor(coordinator, device, BASE_STATION_SENSORS[0]))
-        if device.has_mop_wash or (device.has_base_station and device.base_station.clean_water_tank):
+        if device.has_mop_wash:
             entities.append(BotslabSensor(coordinator, device, BASE_STATION_SENSORS[1]))
             entities.append(BotslabSensor(coordinator, device, BASE_STATION_SENSORS[2]))
-        if device.has_dust_collection or (device.has_base_station and device.base_station.dust_bag_status):
+        if device.has_dust_collection:
             entities.append(BotslabSensor(coordinator, device, BASE_STATION_SENSORS[3]))
         if device.has_mop_drying:
             entities.append(BotslabSensor(coordinator, device, BASE_STATION_SENSORS[4]))
-    async_add_entities(entities)
+        return entities
+
+    register_dynamic_entities(entry, coordinator, async_add_entities, _build_for_device)
 
 
 class BotslabSensor(BotslabVacuumEntity, SensorEntity):
@@ -290,6 +294,7 @@ class BotslabSchedulesSensor(BotslabVacuumEntity, SensorEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "schedules"
     _attr_icon = "mdi:calendar-clock"
+    _unrecorded_attributes = frozenset({"schedules", "rooms"})
 
     def __init__(
         self,

@@ -1218,8 +1218,15 @@ class BotslabModernClient(BotslabBaseApiClient):
         )
         oss_url = str(oss_info.get("Url") or "")
         if self.is_legacy_360:
-            # Map contents can change within the same cleaning session.
-            upload_id = f"{sn}:{map_json.get('mapId')}:{map_json.get('pathId')}:{hashlib.sha256(str(map_json).encode()).hexdigest()}"
+            # Lightweight fingerprint avoids serializing huge map_json dicts on the event loop.
+            raw_map_str = str(map_json.get("map") or "")
+            raw_areas = map_json.get("smartArea") or map_json.get("areas") or []
+            fp_src = (
+                f"{map_json.get('mapId')}:{map_json.get('pathId')}:"
+                f"{map_json.get('width')}x{map_json.get('height')}:"
+                f"{len(raw_map_str)}:{raw_map_str[:64]}:{raw_map_str[-64:]}:{len(raw_areas)}"
+            )
+            upload_id = f"{sn}:{hashlib.sha256(fp_src.encode('utf-8')).hexdigest()[:24]}"
         elif base_upload_id or resolved_map_id or oss_url:
             upload_id = f"{sn}:{resolved_map_id}:{base_upload_id}:{oss_url}"
         else:
@@ -1240,11 +1247,14 @@ class BotslabModernClient(BotslabBaseApiClient):
         is_zc = bool(is_zone_cleaning)
         cached_is_zc = bool(dev_cache.get("is_zc", False))
 
+        # Robot position is drawn in SVG on the card (draw_robot=False), so docked pose
+        # drift does not require re-rendering the PNG.
+        pose_ok = (not is_active) or (curr_pose_tuple == cached_pose_tuple)
         if (
             upload_id
             and upload_id == dev_cache.get("upload_id")
             and dev_cache.get("bytes")
-            and curr_pose_tuple == cached_pose_tuple
+            and pose_ok
             and is_active == bool(dev_cache.get("is_active", False))
             and is_zc == cached_is_zc
             and path_len == cached_path_len

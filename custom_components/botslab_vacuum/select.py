@@ -18,10 +18,10 @@ from .const import (
     WATER_LEVELS,
 )
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice, floor_map_entries
 
-PARALLEL_UPDATES: Final = 0
+PARALLEL_UPDATES: Final = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -78,15 +78,18 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
     if coordinator.api.is_legacy_360:
         return
-    entities = []
-    for device in coordinator.data.values():
+
+    def _build_for_device(device: BotslabVacuumDevice) -> list[SelectEntity]:
+        entities: list[SelectEntity] = []
         for desc in SELECT_DESCRIPTIONS:
             if desc.key == "carpet_mode" and not device.has_carpet_mode:
                 continue
             entities.append(BotslabSelect(coordinator, device, desc))
         if device.has_multi_map:
             entities.append(BotslabActiveFloorSelect(coordinator, device))
-    async_add_entities(entities)
+        return entities
+
+    register_dynamic_entities(entry, coordinator, async_add_entities, _build_for_device)
 
 
 class BotslabActiveFloorSelect(BotslabVacuumEntity, SelectEntity):

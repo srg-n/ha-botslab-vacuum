@@ -13,10 +13,10 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import BotslabVacuumCoordinator
-from .entity import BotslabVacuumEntity
+from .entity import BotslabVacuumEntity, register_dynamic_entities
 from .models import BotslabVacuumDevice
 
-PARALLEL_UPDATES: Final = 0
+PARALLEL_UPDATES: Final = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -51,12 +51,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up Botslab number entities."""
     coordinator = entry.runtime_data.coordinator
-    entities = [
-        BotslabNumber(coordinator, device, desc)
-        for device in coordinator.data.values()
-        for desc in NUMBER_DESCRIPTIONS
-    ]
-    async_add_entities(entities)
+    register_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda device: [
+            BotslabNumber(coordinator, device, desc) for desc in NUMBER_DESCRIPTIONS
+        ],
+    )
 
 
 class BotslabNumber(BotslabVacuumEntity, NumberEntity):
