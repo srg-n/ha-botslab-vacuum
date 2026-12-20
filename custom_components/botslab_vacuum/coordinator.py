@@ -659,6 +659,7 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         self._routine_store = BotslabRoutineStore(hass, entry)
         self._fired_routine_slots: dict[str, set[int]] = {}
         self._missing_device_counts: dict[str, int] = {}
+        self._session_refresh_lock: asyncio.Lock = asyncio.Lock()
         self._rooms_cache: dict[str, list[BotslabRoom]] = {}
         self._map_cache: dict[str, bytes] = {}
         self._last_rendered_pose: dict[str, list[float] | None] = {}
@@ -680,6 +681,11 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
         self._pending_area_writes: dict[str, float] = {}
         self._active_room_order: dict[str, list[int]] = {}
         self._auth_failed: bool = False
+
+    @property
+    def auth_failed(self) -> bool:
+        """Return True when credentials have failed and require user reauth."""
+        return self._auth_failed
 
     def set_active_room_order(self, sn: str, room_ids: list[str | int]) -> None:
         """Record the dispatched room-cleaning sequence so UI overlays stay in sync."""
@@ -763,51 +769,65 @@ class BotslabVacuumCoordinator(DataUpdateCoordinator[dict[str, BotslabVacuumDevi
             self.api.clear_map_cache(sn)
 
     async def ensure_valid_session(self, force_refresh: bool = False) -> None:
-        """Ensure API has a valid session id and push alias, re-authenticating if necessary."""
-        if not force_refresh and self.api.sid and self.api.push_alias:
+        """Ensure API has a valid session id, re-authenticating under a lock if necessary."""
+        if not force_refresh and self.api.sid:
             return
 
-        # 1. Try to mint a new session id using existing Q and T tokens first (if not forcing full reauth)
-        if not force_refresh and self.api.q and self.api.t:
-            try:
-                _LOGGER.debug("Obtaining session sid using existing Q/T tokens...")
-                await self.api.app_login()
-                self._auth_failed = False
-                async_delete_issue(self.hass, DOMAIN, f"reauth_required_{self.entry.entry_id}")
-                if self.api.sid and self.api.push_alias:
-                    return
-            except BotslabAuthError as err:
-                _LOGGER.debug("Existing Q/T tokens expired or rejected (%s), falling back to email/password...", err)
-                self.api.sid = None
-                self.api.push_alias = None
+        lock = getattr(self, "_session_refresh_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._session_refresh_lock = lock
 
-        # 2. Existing tokens are missing, expired or forced: full login using email and password
-        email = self.entry.data.get(CONF_EMAIL)
-        password = self.entry.data.get(CONF_PASSWORD)
-        region = self.entry.data.get(CONF_REGION, "eu1")
-        m2 = self.entry.data.get(CONF_M2, self.api.m2)
+        failed_sid = self.api.sid if force_refresh else None
+        async with lock:
+            # Double-check after acquiring the lock so concurrent callers do not trigger
+            # duplicate logins or session-eviction storms.
+            if not force_refresh and self.api.sid:
+                return
+            if force_refresh and failed_sid and self.api.sid and self.api.sid != failed_sid:
+                return
 
-        if email and password:
-            _LOGGER.info("Refreshing Botslab session tokens using email/password (recovering from session eviction)...")
-            tokens = await async_login(self.api.session, region, email, password, m2)
-            self.api.q = tokens["q"]
-            self.api.t = tokens["t"]
-            if tokens.get("qid"):
-                self.api.qid = tokens["qid"]
+            # 1. Try to mint a new session id using existing Q and T tokens first (if not forcing full reauth)
+            if not force_refresh and self.api.q and self.api.t:
+                try:
+                    _LOGGER.debug("Obtaining session sid using existing Q/T tokens...")
+                    await self.api.app_login()
+                    self._auth_failed = False
+                    async_delete_issue(self.hass, DOMAIN, f"reauth_required_{self.entry.entry_id}")
+                    if self.api.sid:
+                        return
+                except BotslabAuthError as err:
+                    _LOGGER.debug("Existing Q/T tokens expired or rejected (%s), falling back to email/password...", err)
+                    self.api.sid = None
+                    self.api.push_alias = ""
 
-            # Update persisted tokens in config entry without triggering reload
-            new_data = dict(self.entry.data)
-            new_data[CONF_Q] = tokens["q"]
-            new_data[CONF_T] = tokens["t"]
-            if tokens.get("qid"):
-                new_data[CONF_QID] = tokens["qid"]
-            self.hass.config_entries.async_update_entry(self.entry, data=new_data)
-        else:
-            raise BotslabAuthError("No valid session tokens or credentials available")
+            # 2. Existing tokens are missing, expired or forced: full login using email and password
+            email = self.entry.data.get(CONF_EMAIL)
+            password = self.entry.data.get(CONF_PASSWORD)
+            region = self.entry.data.get(CONF_REGION, "eu1")
+            m2 = self.entry.data.get(CONF_M2, self.api.m2)
 
-        await self.api.app_login()
-        self._auth_failed = False
-        async_delete_issue(self.hass, DOMAIN, f"reauth_required_{self.entry.entry_id}")
+            if email and password:
+                _LOGGER.info("Refreshing Botslab session tokens using email/password (recovering from session eviction)...")
+                tokens = await async_login(self.api.session, region, email, password, m2)
+                self.api.q = tokens["q"]
+                self.api.t = tokens["t"]
+                if tokens.get("qid"):
+                    self.api.qid = tokens["qid"]
+
+                # Update persisted tokens in config entry without triggering reload
+                new_data = dict(self.entry.data)
+                new_data[CONF_Q] = tokens["q"]
+                new_data[CONF_T] = tokens["t"]
+                if tokens.get("qid"):
+                    new_data[CONF_QID] = tokens["qid"]
+                self.hass.config_entries.async_update_entry(self.entry, data=new_data)
+            else:
+                raise BotslabAuthError("No valid session tokens or credentials available")
+
+            await self.api.app_login()
+            self._auth_failed = False
+            async_delete_issue(self.hass, DOMAIN, f"reauth_required_{self.entry.entry_id}")
 
     async def _async_update_data(self) -> dict[str, BotslabVacuumDevice]:
         """Fetch data from Botslab IoT Cloud."""

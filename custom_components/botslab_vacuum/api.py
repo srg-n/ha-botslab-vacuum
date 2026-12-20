@@ -155,17 +155,20 @@ class BotslabVacuumApi(BotslabModernClient):
     async def send_legacy_360_cmd(
         self, sn: str, info_type: str, data: Any = ""
     ) -> dict[str, Any]:
-        """Send command to legacy Qihoo 360 vacuum cloud with auth retry."""
+        """Send command to legacy Qihoo 360 vacuum cloud with locked auth retry."""
+        used_sid = self.sid
         try:
             return await self._legacy_client.send_legacy_360_cmd(sn, info_type, data)
         except BotslabAuthError as err:
             if self.session_refresher is not None:
-                _LOGGER.info(
-                    "Legacy 360 command %s hit auth error (%s), refreshing session...",
-                    info_type,
-                    err,
-                )
-                await self.session_refresher(force_refresh=True)
+                async with self._auth_lock:
+                    if not (used_sid and self.sid and self.sid != used_sid):
+                        _LOGGER.info(
+                            "Legacy 360 command %s hit auth error (%s), refreshing session...",
+                            info_type,
+                            err,
+                        )
+                        await self.session_refresher(force_refresh=True)
                 return await self._legacy_client.send_legacy_360_cmd(sn, info_type, data)
             raise
 

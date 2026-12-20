@@ -58,7 +58,7 @@ class BotslabLanRemoteControl:
 
     @classmethod
     def _next_pack_id(cls) -> int:
-        cls._pack_id = (cls._pack_id + 1) % 90000 + 1000
+        cls._pack_id = ((cls._pack_id - 1000 + 1) % 90000) + 1000
         return cls._pack_id
 
     @classmethod
@@ -72,7 +72,10 @@ class BotslabLanRemoteControl:
         Returns:
             Dictionary matching the robot's expected LAN UDP protocol.
         """
-        dir_code = DIR_MAP.get(direction, 0)
+        key: int | str = direction.strip().lower() if isinstance(direction, str) else direction
+        if key not in DIR_MAP:
+            raise ValueError(f"Unsupported LAN remote direction: {direction!r}")
+        dir_code = DIR_MAP[key]
         pack_id = cls._next_pack_id()
 
         if dir_code == 0:
@@ -113,10 +116,6 @@ class BotslabLanRemoteControl:
             broadcast_fallback: Whether to also broadcast to 255.255.255.255.
         """
         raw_bytes = json.dumps(payload).encode("utf-8")
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.settimeout(1.0)
-
         targets: list[str] = []
         cleaned_ip = str(target_ip).strip() if target_ip else ""
         if cleaned_ip and cleaned_ip not in ("0.0.0.0", "", "-", "None", "unknown"):
@@ -124,7 +123,13 @@ class BotslabLanRemoteControl:
         elif broadcast_fallback:
             targets.append("255.255.255.255")
 
+        if not targets:
+            return
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(1.0)
             for ip in set(targets):
                 try:
                     sock.sendto(raw_bytes, (ip, port))

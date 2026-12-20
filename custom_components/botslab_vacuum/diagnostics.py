@@ -11,13 +11,35 @@ from .const import (
     CONF_EMAIL,
     CONF_M2,
     CONF_PASSWORD,
+    CONF_PUSHKEY,
     CONF_Q,
     CONF_QID,
+    CONF_SID,
     CONF_T,
     DOMAIN,
 )
 
-_REDACT = {CONF_PASSWORD, CONF_Q, CONF_T, CONF_EMAIL, CONF_M2, CONF_QID, "qid", "push_alias", "sid"}
+_REDACT = {
+    CONF_PASSWORD,
+    CONF_Q,
+    CONF_T,
+    CONF_EMAIL,
+    CONF_M2,
+    CONF_QID,
+    CONF_SID,
+    CONF_PUSHKEY,
+    "qid",
+    "push_alias",
+    "push_key",
+    "pushKey",
+    "sid",
+    "sn",
+    "device_name",
+    "ip_address",
+    "mac",
+    "bssid",
+    "wifi_name",
+}
 
 # Device/account identifiers that must never appear in a shared diagnostics download
 _DEVICE_REDACT = ("product_key", "device_title", "device_name", "serial_number")
@@ -63,12 +85,17 @@ async def async_get_config_entry_diagnostics(
         for dev in coordinator.data.values():
             devices.append(_serialize_device(dev))
 
+    qpush_active = bool(
+        runtime
+        and runtime.qpush is not None
+        and getattr(runtime.qpush, "is_connected", True)
+    )
     return {
         "entry_data": async_redact_data(dict(entry.data), _REDACT),
         "options": dict(entry.options),
         "device_count": len(devices),
         "devices": devices,
-        "qpush_active": runtime.qpush is not None if runtime else False,
+        "qpush_active": qpush_active,
     }
 
 
@@ -83,8 +110,13 @@ async def async_get_device_diagnostics(
         None,
     )
     dev = coordinator.data.get(serial) if (coordinator and coordinator.data and serial) else None
+    qpush_active = bool(
+        runtime
+        and runtime.qpush is not None
+        and getattr(runtime.qpush, "is_connected", True)
+    )
     return {
         "options": dict(entry.options),
-        "qpush_active": runtime.qpush is not None if runtime else False,
+        "qpush_active": qpush_active,
         "device": _serialize_device(dev) if dev is not None else None,
     }

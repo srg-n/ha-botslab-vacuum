@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 import math
-import random
+import secrets
 import socket
 import time
 from typing import Any
@@ -491,7 +491,7 @@ class BotslabBaseApiClient:
     def _sign(self) -> tuple[str, str, str]:
         """Generate timestamp, nonce, and MD5 signature for API requests."""
         ts = str(int(time.time()))
-        nonce = "".join(random.choices("0123456789abcdef", k=32))
+        nonce = secrets.token_hex(16)
         raw = f"{APP_KEY}{self.m2}{ts}{nonce}{APP_SECRET}".encode("utf-8")
         sig = hashlib.md5(raw).hexdigest()
         return ts, nonce, sig

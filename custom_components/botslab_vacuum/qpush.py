@@ -42,9 +42,12 @@ QPUSH_OP_ACK = 4
 QPUSH_OP_BIND_ACK = 6
 QPUSH_OP_ALIAS = 17
 QPUSH_HEARTBEAT = 30
+QPUSH_READ_TIMEOUT = 90.0
+MAX_QPUSH_FRAME_BYTES = 2 * 1024 * 1024  # 2 MiB upper bound against OOM frames
 REQUEST_TIMEOUT = 10
 _RECONNECT_MIN = 5
 _RECONNECT_MAX = 180
+_AUTH_FAILED_POLL_SLEEP = 60
 
 
 async def resolve_qpush_gateway(
@@ -69,11 +72,20 @@ async def resolve_qpush_gateway(
                     if isinstance(servers, list) and servers:
                         resolved: list[tuple[str, int]] = []
                         for s in servers:
-                            if isinstance(s, dict) and "ip" in s:
-                                ip = str(s["ip"]).strip()
+                            if not isinstance(s, dict):
+                                continue
+                            raw_ip = s.get("ip")
+                            if not isinstance(raw_ip, str):
+                                continue
+                            ip = raw_ip.strip()
+                            if not ip or ip.lower() == "none":
+                                continue
+                            try:
                                 port = int(s.get("p") or 443)
-                                if ip and (ip, port) not in resolved:
-                                    resolved.append((ip, port))
+                            except (ValueError, TypeError):
+                                port = 443
+                            if 1 <= port <= 65535 and (ip, port) not in resolved:
+                                resolved.append((ip, port))
                         if resolved:
                             return resolved
     except Exception as err:
@@ -111,21 +123,30 @@ class BotslabQPush:
         get_alias: Callable[[], str],
         on_push: Callable[[dict[str, Any]], None],
         ensure_session: Callable[[], Awaitable[None]],
+        is_auth_failed: Callable[[], bool] | None = None,
     ) -> None:
         self._session = session
         self._device_id = device_id
         self._get_alias = get_alias
         self._on_push = on_push
         self._ensure_session = ensure_session
+        self._is_auth_failed = is_auth_failed
         self._writer: asyncio.StreamWriter | None = None
         self._closing = False
+        self._connected = False
+
+    @property
+    def is_connected(self) -> bool:
+        """Return True while the TCP push socket is actively connected."""
+        return self._connected and not self._closing
 
     async def stop(self) -> None:
         """Stop the client and close the TCP connection."""
         self._closing = True
-        self._close_writer()
+        await self._async_close_writer()
 
     def _close_writer(self) -> None:
+        self._connected = False
         if self._writer:
             try:
                 self._writer.close()
@@ -133,10 +154,26 @@ class BotslabQPush:
                 pass
             self._writer = None
 
+    async def _async_close_writer(self) -> None:
+        self._connected = False
+        writer = self._writer
+        self._writer = None
+        if writer is not None:
+            try:
+                writer.close()
+                wait_closed = getattr(writer, "wait_closed", None)
+                if callable(wait_closed):
+                    await asyncio.wait_for(wait_closed(), timeout=2.0)
+            except Exception:
+                pass
+
     async def run(self) -> None:
         """Background connection loop with exponential backoff reconnect."""
         backoff = _RECONNECT_MIN
         while not self._closing:
+            if self._is_auth_failed is not None and self._is_auth_failed():
+                await asyncio.sleep(_AUTH_FAILED_POLL_SLEEP)
+                continue
             try:
                 await self._session_once()
                 backoff = _RECONNECT_MIN
@@ -145,7 +182,7 @@ class BotslabQPush:
             except Exception as err:
                 _LOGGER.debug("QPush connection error: %s (retry in %ss)", err, backoff)
             finally:
-                self._close_writer()
+                await self._async_close_writer()
 
             if self._closing:
                 break
@@ -188,6 +225,7 @@ class BotslabQPush:
             ) from last_error
 
         self._writer = writer
+        self._connected = True
 
         # OP_BIND
         bind_hdr = {
@@ -201,7 +239,7 @@ class BotslabQPush:
         writer.write(_encode(QPUSH_OP_BIND, bind_hdr))
         await writer.drain()
 
-        hb_task: asyncio.Task | None = None
+        hb_task: asyncio.Task[None] | None = None
         try:
             while not self._closing:
                 op, header, body = await self._read_msg(reader)
@@ -211,37 +249,60 @@ class BotslabQPush:
                     # OP_ALIAS
                     writer.write(_encode(QPUSH_OP_ALIAS, {"sa": alias}))
                     await writer.drain()
-                    hb_task = asyncio.create_task(self._heartbeat(writer))
+                    if hb_task is None or hb_task.done():
+                        hb_task = asyncio.create_task(self._heartbeat(writer))
                 elif op == QPUSH_OP_ALIAS:
                     _LOGGER.info("QPush connected and successfully bound to Botslab account")
                 elif op == QPUSH_OP_PUSH:
                     await self._handle_push(header, body, writer)
         finally:
+            self._connected = False
             if hb_task:
                 hb_task.cancel()
+                await asyncio.gather(hb_task, return_exceptions=True)
 
     async def _heartbeat(self, writer: asyncio.StreamWriter) -> None:
         """Send periodic ping frames to keep connection alive."""
-        while True:
-            await asyncio.sleep(QPUSH_HEARTBEAT)
-            writer.write(_encode(QPUSH_OP_PING))
-            await writer.drain()
+        try:
+            while not self._closing:
+                await asyncio.sleep(QPUSH_HEARTBEAT)
+                writer.write(_encode(QPUSH_OP_PING))
+                await writer.drain()
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            _LOGGER.debug("QPush heartbeat failed, closing socket to reconnect: %s", err)
+            self._close_writer()
 
     async def _read_msg(
         self, reader: asyncio.StreamReader
     ) -> tuple[int, dict[str, str], bytes]:
-        """Read and decode a QPush binary frame."""
-        head = await reader.readexactly(4)
+        """Read and decode a QPush binary frame with timeout and size caps."""
+        head = await asyncio.wait_for(reader.readexactly(4), timeout=QPUSH_READ_TIMEOUT)
         _ver, op = struct.unpack(">hh", head)
-        hlen = struct.unpack(">H", await reader.readexactly(2))[0]
+        if op in (QPUSH_OP_PING, 1):  # PING / PONG frames carry no header or body
+            return op, {}, b""
+        hlen = struct.unpack(
+            ">H",
+            await asyncio.wait_for(reader.readexactly(2), timeout=QPUSH_READ_TIMEOUT),
+        )[0]
         header = _parse_header(
-            (await reader.readexactly(hlen)).decode("utf-8", "replace")
+            (
+                await asyncio.wait_for(reader.readexactly(hlen), timeout=QPUSH_READ_TIMEOUT)
+            ).decode("utf-8", "replace")
         )
         body = b""
         if op == QPUSH_OP_PUSH:
-            blen = struct.unpack(">I", await reader.readexactly(4))[0]
+            blen = struct.unpack(
+                ">I",
+                await asyncio.wait_for(reader.readexactly(4), timeout=QPUSH_READ_TIMEOUT),
+            )[0]
+            if blen > MAX_QPUSH_FRAME_BYTES:
+                raise ConnectionError(f"QPush frame body too large ({blen} bytes)")
             if blen:
-                body = await reader.readexactly(blen)
+                body = await asyncio.wait_for(
+                    reader.readexactly(blen), timeout=QPUSH_READ_TIMEOUT
+                )
         return op, header, body
 
     async def _handle_push(
@@ -282,43 +343,68 @@ PUSH_OP_MESSAGE = 3
 PUSH_OP_ACK = 4
 
 
-class _ChinaPushFrameBuffer:
-    """Split Qihoo transport frames by length prefix while preserving binary integrity."""
+_VERSION_PREFIX = PUSH_PROTOCOL_VERSION.to_bytes(2, "big")
 
-    def __init__(self) -> None:
+
+class _ChinaPushFrameBuffer:
+    """Split Qihoo transport frames by length prefix with bounded memory and O(N) resync."""
+
+    def __init__(self, max_buffer_bytes: int = MAX_QPUSH_FRAME_BYTES) -> None:
         self._buffer = bytearray()
+        self._max_buffer_bytes = max_buffer_bytes
 
     def feed(self, chunk: bytes) -> list[tuple[int, bytes]]:
         self._buffer.extend(chunk)
-        frames: list[tuple[int, bytes]] = []
+        if len(self._buffer) > self._max_buffer_bytes:
+            _LOGGER.warning(
+                "China QPush frame buffer exceeded %d bytes; resetting buffer",
+                self._max_buffer_bytes,
+            )
+            self._buffer.clear()
+            return []
 
-        while len(self._buffer) >= 4:
-            version = int.from_bytes(self._buffer[0:2], "big")
-            opcode = int.from_bytes(self._buffer[2:4], "big")
+        frames: list[tuple[int, bytes]] = []
+        offset = 0
+        buf_len = len(self._buffer)
+
+        while buf_len - offset >= 4:
+            version = int.from_bytes(self._buffer[offset : offset + 2], "big")
+            opcode = int.from_bytes(self._buffer[offset + 2 : offset + 4], "big")
             if version != PUSH_PROTOCOL_VERSION:
-                self._buffer.pop(0)
+                next_pos = self._buffer.find(_VERSION_PREFIX, offset + 1)
+                if next_pos == -1:
+                    # Retain trailing byte in case it is the first byte of the next prefix
+                    offset = max(offset + 1, buf_len - 1)
+                    break
+                offset = next_pos
                 continue
 
             if opcode in (PUSH_OP_PING, PUSH_OP_PONG):
                 frame_length = 4
             else:
-                if len(self._buffer) < 6:
-                    return frames
-                property_length = int.from_bytes(self._buffer[4:6], "big")
+                if buf_len - offset < 6:
+                    break
+                property_length = int.from_bytes(self._buffer[offset + 4 : offset + 6], "big")
                 frame_length = 6 + property_length
                 if opcode == PUSH_OP_MESSAGE:
-                    if len(self._buffer) < frame_length + 4:
-                        return frames
+                    if buf_len - offset < frame_length + 4:
+                        break
                     data_length = int.from_bytes(
-                        self._buffer[frame_length : frame_length + 4], "big"
+                        self._buffer[offset + frame_length : offset + frame_length + 4], "big"
                     )
+                    if data_length > self._max_buffer_bytes:
+                        _LOGGER.warning("China QPush frame data_length too large (%d); resyncing", data_length)
+                        offset += 2
+                        continue
                     frame_length += 4 + data_length
 
-            if len(self._buffer) < frame_length:
-                return frames
-            frames.append((opcode, bytes(self._buffer[:frame_length])))
-            del self._buffer[:frame_length]
+            if buf_len - offset < frame_length:
+                break
+            frames.append((opcode, bytes(self._buffer[offset : offset + frame_length])))
+            offset += frame_length
 
+        if offset > 0:
+            del self._buffer[:offset]
         return frames
 
 
@@ -372,9 +458,9 @@ def _build_push_ack(prefix: bytes) -> bytes | None:
 
 
 def decode_china_push(
-    data: str | bytes, push_key: str
+    data: str | bytes, push_key: str, *, allow_plaintext: bool = False
 ) -> tuple[str, dict[str, Any]] | None:
-    """Decode and decrypt a 360 China push frame payload (AES-128-CBC or plaintext)."""
+    """Decode and decrypt a 360 China push frame payload (AES-128-CBC)."""
     if not data or not push_key:
         return None
 
@@ -401,6 +487,9 @@ def decode_china_push(
 
     try:
         if str(encrypt) in ("0", 0):
+            if not allow_plaintext:
+                _LOGGER.warning("Rejected unencrypted China push downgrade frame (encrypt=0)")
+                return None
             plain_text = base64.b64decode(raw_b64).decode("utf-8")
         else:
             key_iv = push_key.encode("utf-8")[:16].ljust(16, b"\x00")
@@ -470,6 +559,7 @@ class BotslabChinaQPush:
         ensure_session: Callable[[], Awaitable[None]],
         host: str = CHINA_PUSH_HOST,
         port: int = CHINA_PUSH_PORT,
+        is_auth_failed: Callable[[], bool] | None = None,
     ) -> None:
         self._get_sid = get_sid
         self._get_push_key = get_push_key
@@ -477,15 +567,23 @@ class BotslabChinaQPush:
         self._ensure_session = ensure_session
         self._host = host
         self._port = port
+        self._is_auth_failed = is_auth_failed
         self._writer: asyncio.StreamWriter | None = None
         self._closing = False
+        self._connected = False
+
+    @property
+    def is_connected(self) -> bool:
+        """Return True while the China TCP push socket is actively connected."""
+        return self._connected and not self._closing
 
     async def stop(self) -> None:
         """Stop the client and close the TCP connection."""
         self._closing = True
-        self._close_writer()
+        await self._async_close_writer()
 
     def _close_writer(self) -> None:
+        self._connected = False
         if self._writer:
             try:
                 self._writer.close()
@@ -493,10 +591,26 @@ class BotslabChinaQPush:
                 pass
             self._writer = None
 
+    async def _async_close_writer(self) -> None:
+        self._connected = False
+        writer = self._writer
+        self._writer = None
+        if writer is not None:
+            try:
+                writer.close()
+                wait_closed = getattr(writer, "wait_closed", None)
+                if callable(wait_closed):
+                    await asyncio.wait_for(wait_closed(), timeout=2.0)
+            except Exception:
+                pass
+
     async def run(self) -> None:
         """Background connection loop with exponential backoff reconnect."""
         backoff = _RECONNECT_MIN
         while not self._closing:
+            if self._is_auth_failed is not None and self._is_auth_failed():
+                await asyncio.sleep(_AUTH_FAILED_POLL_SLEEP)
+                continue
             try:
                 await self._session_once()
                 backoff = _RECONNECT_MIN
@@ -505,7 +619,7 @@ class BotslabChinaQPush:
             except Exception as err:
                 _LOGGER.debug("China QPush connection error: %s (retry in %ss)", err, backoff)
             finally:
-                self._close_writer()
+                await self._async_close_writer()
 
             if self._closing:
                 break
@@ -523,8 +637,12 @@ class BotslabChinaQPush:
             return
 
         _LOGGER.debug("China QPush connecting to %s:%s", self._host, self._port)
-        reader, writer = await asyncio.open_connection(self._host, self._port)
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(self._host, self._port),
+            timeout=REQUEST_TIMEOUT,
+        )
         self._writer = writer
+        self._connected = True
 
         # Handshake: \x00\x05\x00\x02 + length + cv:1.7\nt:30\nu:{sid}@60009\nts:{timestamp}
         ts = str(int(time.time() * 1000))
@@ -537,7 +655,7 @@ class BotslabChinaQPush:
         try:
             frame_buffer = _ChinaPushFrameBuffer()
             while not self._closing:
-                chunk = await reader.read(65536)
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=QPUSH_READ_TIMEOUT)
                 if not chunk:
                     break
                 frames = frame_buffer.feed(chunk)
@@ -570,12 +688,20 @@ class BotslabChinaQPush:
                                     except Exception:
                                         _LOGGER.exception("Error in China QPush on_push callback")
         finally:
+            self._connected = False
             hb_task.cancel()
+            await asyncio.gather(hb_task, return_exceptions=True)
 
     async def _heartbeat(self, writer: asyncio.StreamWriter) -> None:
         """Send periodic ping frames to keep connection alive."""
-        while True:
-            await asyncio.sleep(CHINA_PUSH_HEARTBEAT)
-            writer.write(struct.pack(">hh", PUSH_PROTOCOL_VERSION, PUSH_OP_PING))
-            await writer.drain()
+        try:
+            while not self._closing:
+                await asyncio.sleep(CHINA_PUSH_HEARTBEAT)
+                writer.write(struct.pack(">hh", PUSH_PROTOCOL_VERSION, PUSH_OP_PING))
+                await writer.drain()
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            _LOGGER.debug("China QPush heartbeat failed, closing socket to reconnect: %s", err)
+            self._close_writer()
 

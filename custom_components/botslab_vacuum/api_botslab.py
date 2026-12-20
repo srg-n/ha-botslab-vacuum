@@ -503,9 +503,9 @@ class BotslabModernClient(BotslabBaseApiClient):
         self.push_alias = result.get("push_alias") or ""
         self.qid = str(result.get("qid") or "")
         _LOGGER.debug(
-            "app_login successful. sid: %s..., push_alias: %s",
-            sid[:8],
-            self.push_alias,
+            "app_login successful (has_sid=%s, has_push_alias=%s)",
+            bool(self.sid),
+            bool(self.push_alias),
         )
         return result
 
@@ -513,9 +513,12 @@ class BotslabModernClient(BotslabBaseApiClient):
         """Public alias for app_login."""
         return await self.app_login()
 
-    async def _handle_auth_retry(self) -> None:
-        """Refresh session token when expired or stolen."""
+    async def _handle_auth_retry(self, failed_sid: str | None = None) -> None:
+        """Refresh session token with double-checked locking when expired or stolen."""
         async with self._auth_lock:
+            if failed_sid and self.sid and self.sid != failed_sid:
+                _LOGGER.debug("Skipping redundant auth refresh: sid already rotated by sibling request")
+                return
             _LOGGER.info("Session expired or evicted, automatically re-authenticating with cloud...")
             try:
                 await self.app_login()
@@ -533,6 +536,7 @@ class BotslabModernClient(BotslabBaseApiClient):
         """Fetch all user devices from IoT Device List."""
         url = f"{self.base_url}/v1/iot/device/list"
         for attempt in range(2):
+            used_sid = self.sid
             ts, nonce, sig = self._sign()
             params = self._base_query(ts, nonce, sig)
 
@@ -548,14 +552,12 @@ class BotslabModernClient(BotslabBaseApiClient):
             code = data.get("code")
             if code in AUTH_EXPIRED_CODES:
                 if attempt == 0 and self.q and self.t:
-                    await self._handle_auth_retry()
+                    await self._handle_auth_retry(failed_sid=used_sid)
                     continue
                 raise BotslabAuthError(f"Auth expired: code {code}")
             if code != 0:
                 raise BotslabApiError(f"get_devices code {code}: {data.get('message')}")
             break
-
-        _LOGGER.debug("get_devices raw response from %s: %s", url, data)
 
         res = (
             data.get("data")
@@ -574,8 +576,11 @@ class BotslabModernClient(BotslabBaseApiClient):
                 or res.get("cleanDevList")
                 or []
             )
-            return raw_list if isinstance(raw_list, list) else []
-        return res if isinstance(res, list) else []
+            devices = raw_list if isinstance(raw_list, list) else []
+        else:
+            devices = res if isinstance(res, list) else []
+        _LOGGER.debug("get_devices returned %d device(s)", len(devices))
+        return devices
 
     async def get_desired_property(self, sn: str, product_key: str) -> dict[str, Any]:
         """Fetch properties for a specific device."""
@@ -588,6 +593,7 @@ class BotslabModernClient(BotslabBaseApiClient):
         """Fetch extended properties including signed OSS map URLs and all telemetry."""
         url = f"{self.base_url}/v1/iot/device/get_property"
         for attempt in range(2):
+            used_sid = self.sid
             ts, nonce, sig = self._sign()
             params = self._base_query(ts, nonce, sig)
             params.update({"product_key": product_key, "device_name": sn, "extend": "1"})
@@ -604,7 +610,7 @@ class BotslabModernClient(BotslabBaseApiClient):
             code = data.get("code")
             if code in AUTH_EXPIRED_CODES:
                 if attempt == 0 and self.q and self.t:
-                    await self._handle_auth_retry()
+                    await self._handle_auth_retry(failed_sid=used_sid)
                     continue
                 raise BotslabAuthError(f"Auth expired: code {code}")
             if code != 0:
@@ -654,7 +660,17 @@ class BotslabModernClient(BotslabBaseApiClient):
             headers=self._headers(),
         )
 
+        code = data.get("code")
+        if code in AUTH_EXPIRED_CODES:
+            raise BotslabAuthError(f"Auth expired: code {code}")
+        if code not in (0, None):
+            raise BotslabApiError(
+                f"get_desired_property code {code}: {data.get('msg') or data.get('message')}"
+            )
+
         inner = data.get("data") or data.get("result") or {}
+        if not isinstance(inner, dict):
+            inner = {}
         signs = inner.get("s3_signs") or {}
         if signs:
             self._record_s3_signs(sn, signs)
@@ -669,6 +685,7 @@ class BotslabModernClient(BotslabBaseApiClient):
         """Fetch OSS upload configuration and STS tokens for sweep_areas."""
         url = f"{self.base_url}/v1/user/get_upload_config"
         for attempt in range(2):
+            used_sid = self.sid
             ts, nonce, sig = self._sign()
             q = self._base_query(ts, nonce, sig)
             q.update({
@@ -679,21 +696,22 @@ class BotslabModernClient(BotslabBaseApiClient):
                 "scene_info": json.dumps({"id": "sweep_areas"}, separators=(",", ":")),
             })
             try:
-                async with self.session.get(
+                data = await self._request_json_with_retry(
+                    "get",
                     url,
+                    operation="get_upload_config",
                     params=q,
                     headers=self._headers(),
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                ) as resp:
-                    data = await resp.json(content_type=None)
-                    code = data.get("code")
-                    if code in AUTH_EXPIRED_CODES:
-                        if attempt == 0 and self.q and self.t:
-                            await self._handle_auth_retry()
-                            continue
-                        raise BotslabAuthError(f"Auth expired: code {code}")
-                    if code == 0:
-                        return data.get("data", {}).get("upload_info")
+                )
+                code = data.get("code")
+                if code in AUTH_EXPIRED_CODES:
+                    if attempt == 0 and self.q and self.t:
+                        await self._handle_auth_retry(failed_sid=used_sid)
+                        continue
+                    raise BotslabAuthError(f"Auth expired: code {code}")
+                if code == 0:
+                    inner = data.get("data")
+                    return inner.get("upload_info") if isinstance(inner, dict) else None
             except BotslabAuthError:
                 raise
             except Exception as err:
@@ -1481,9 +1499,15 @@ class BotslabModernClient(BotslabBaseApiClient):
             return {"status": "unavailable", "image": None, "rooms": [], "room_count": 0}
 
     async def invoke_sync(
-        self, sn: str, product_key: str, action: str, params: dict[str, Any]
+        self,
+        sn: str,
+        product_key: str,
+        action: str,
+        params: dict[str, Any],
+        *,
+        raise_on_error: bool = True,
     ) -> dict[str, Any]:
-        """Invoke synchronous device action."""
+        """Invoke synchronous device action with unified retry and error validation."""
         url = f"{self.base_url}/v1/iot/device/invoke_service"
         body = {
             "product_key": product_key,
@@ -1492,26 +1516,30 @@ class BotslabModernClient(BotslabBaseApiClient):
             "input": json.dumps(params, separators=(",", ":")),
         }
         for attempt in range(2):
+            used_sid = self.sid
             ts, nonce, sig = self._sign()
             q = self._base_query(ts, nonce, sig)
-            try:
-                async with self.session.post(
-                    url,
-                    params=q,
-                    headers=self._headers("application/x-www-form-urlencoded"),
-                    data=body,
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                ) as resp:
-                    data = await resp.json(content_type=None)
-            except Exception as err:
-                raise BotslabApiError(f"invoke_sync {action} failed: {err}") from err
+            data = await self._request_json_with_retry(
+                "post",
+                url,
+                operation=f"invoke_sync {action}",
+                params=q,
+                headers=self._headers("application/x-www-form-urlencoded"),
+                data=body,
+            )
 
             code = data.get("code")
             if code in AUTH_EXPIRED_CODES:
                 if attempt == 0 and self.q and self.t:
-                    await self._handle_auth_retry()
+                    await self._handle_auth_retry(failed_sid=used_sid)
                     continue
                 raise BotslabAuthError(f"Auth expired: code {code}")
+            if raise_on_error:
+                try:
+                    return _raise_on_error_no(data, action)
+                except BotslabCommandError as cmd_err:
+                    setattr(cmd_err, "response", data)
+                    raise
             return data
         return {}
 
@@ -1526,29 +1554,30 @@ class BotslabModernClient(BotslabBaseApiClient):
             "items": json.dumps({identifier: value}, separators=(",", ":")),
         }
         for attempt in range(2):
+            used_sid = self.sid
             ts, nonce, sig = self._sign()
             q = self._base_query(ts, nonce, sig)
             try:
-                async with self.session.post(
+                data = await self._request_json_with_retry(
+                    "post",
                     url,
+                    operation=f"set_desired_property {identifier}",
                     params=q,
                     headers=self._headers("application/x-www-form-urlencoded"),
                     data=body,
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                ) as resp:
-                    data = await resp.json(content_type=None)
-                    code = data.get("code")
-                    if code in AUTH_EXPIRED_CODES:
-                        if attempt == 0 and self.q and self.t:
-                            await self._handle_auth_retry()
-                            continue
-                        raise BotslabAuthError(f"Auth expired: code {code}")
-                    if code != 0:
-                        raise BotslabCommandError(
-                            f"set_desired_property {identifier} failed: code {code} {data.get('msg')}"
-                        )
-                    return data
-            except BotslabAuthError:
+                )
+                code = data.get("code")
+                if code in AUTH_EXPIRED_CODES:
+                    if attempt == 0 and self.q and self.t:
+                        await self._handle_auth_retry(failed_sid=used_sid)
+                        continue
+                    raise BotslabAuthError(f"Auth expired: code {code}")
+                if code != 0:
+                    raise BotslabCommandError(
+                        f"set_desired_property {identifier} failed: code {code} {data.get('msg')}"
+                    )
+                return data
+            except (BotslabAuthError, BotslabCommandError):
                 raise
             except Exception as err:
                 _LOGGER.error(
@@ -1562,9 +1591,15 @@ class BotslabModernClient(BotslabBaseApiClient):
         return {}
 
     async def invoke_async(
-        self, sn: str, product_key: str, action: str, params: dict[str, Any]
+        self,
+        sn: str,
+        product_key: str,
+        action: str,
+        params: dict[str, Any],
+        *,
+        raise_on_error: bool = True,
     ) -> dict[str, Any]:
-        """Invoke asynchronous device action."""
+        """Invoke asynchronous device action with unified retry and error validation."""
         url = f"{self.base_url}/v1/iot/device/invoke_service_async"
         body = {
             "product_key": product_key,
@@ -1573,67 +1608,84 @@ class BotslabModernClient(BotslabBaseApiClient):
             "input": json.dumps(params, separators=(",", ":")),
         }
         for attempt in range(2):
+            used_sid = self.sid
             ts, nonce, sig = self._sign()
             q = self._base_query(ts, nonce, sig)
-            try:
-                async with self.session.post(
-                    url,
-                    params=q,
-                    headers=self._headers("application/x-www-form-urlencoded"),
-                    data=body,
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                ) as resp:
-                    data = await resp.json(content_type=None)
-            except Exception as err:
-                raise BotslabApiError(f"invoke_async {action} failed: {err}") from err
+            data = await self._request_json_with_retry(
+                "post",
+                url,
+                operation=f"invoke_async {action}",
+                params=q,
+                headers=self._headers("application/x-www-form-urlencoded"),
+                data=body,
+            )
 
             code = data.get("code")
             if code in AUTH_EXPIRED_CODES:
                 if attempt == 0 and self.q and self.t:
-                    await self._handle_auth_retry()
+                    await self._handle_auth_retry(failed_sid=used_sid)
                     continue
                 raise BotslabAuthError(f"Auth expired: code {code}")
+            if raise_on_error:
+                try:
+                    return _raise_on_error_no(data, action)
+                except BotslabCommandError as cmd_err:
+                    setattr(cmd_err, "response", data)
+                    raise
             return data
         return {}
 
     async def wait_async_reply(self, request_id: str, timeout: int = 12) -> bool:
         """Wait for asynchronous command confirmation. Re-signs on every poll iteration."""
         url = f"{self.base_url}/v1/iot/device/invoke_service_reply"
-        start_t = time.time()
-        while time.time() - start_t < timeout:
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        auth_retried = False
+        while time.monotonic() < deadline:
+            used_sid = self.sid
             ts, nonce, sig = self._sign()
             q = self._base_query(ts, nonce, sig)
             q["request_id"] = request_id
             try:
-                async with self.session.get(
+                data = await self._request_json_with_retry(
+                    "get",
                     url,
+                    operation="wait_async_reply",
+                    total_timeout=min(5.0, max(1.0, deadline - time.monotonic())),
+                    request_timeout=5.0,
                     params=q,
                     headers=self._headers(),
-                    timeout=aiohttp.ClientTimeout(total=5),
-                ) as resp:
-                    data = await resp.json(content_type=None)
-                    code = data.get("code")
-                    if code in AUTH_EXPIRED_CODES and self.q and self.t:
-                        await self._handle_auth_retry()
+                )
+                code = data.get("code")
+                if code in AUTH_EXPIRED_CODES:
+                    if not auth_retried and self.q and self.t:
+                        auth_retried = True
+                        await self._handle_auth_retry(failed_sid=used_sid)
                         continue
-                    if code == 0:
-                        res_str = data.get("data", {}).get("result", "")
-                        if isinstance(res_str, str) and res_str:
-                            try:
-                                res_obj = json.loads(res_str)
-                                if res_obj.get("ErrorNO", 0) != 0:
-                                    _LOGGER.warning("Async reply ErrorNO=%s: %s", res_obj.get("ErrorNO"), res_str)
-                                    return False
-                            except (ValueError, TypeError):
-                                pass
-                        return True
-                    if code == 202016:
-                        pass
-                    else:
-                        _LOGGER.debug("wait_async_reply status code=%s: %s", code, data.get("msg"))
+                    raise BotslabAuthError(f"Auth expired while waiting for reply: code {code}")
+                if code == 0:
+                    inner_data = data.get("data")
+                    res_str = inner_data.get("result", "") if isinstance(inner_data, dict) else ""
+                    if isinstance(res_str, str) and res_str:
+                        try:
+                            res_obj = json.loads(res_str)
+                            if isinstance(res_obj, dict) and res_obj.get("ErrorNO", 0) != 0:
+                                _LOGGER.warning("Async reply ErrorNO=%s: %s", res_obj.get("ErrorNO"), res_str)
+                                return False
+                        except (ValueError, TypeError):
+                            pass
+                    return True
+                if code == 202016:
+                    pass
+                else:
+                    _LOGGER.debug("wait_async_reply status code=%s: %s", code, data.get("msg"))
+            except BotslabAuthError:
+                raise
             except Exception as err:
                 _LOGGER.debug("wait_async_reply error: %s", err)
-            await asyncio.sleep(1)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(1.0, remaining))
         return False
 
     async def start_clean(self, sn: str, product_key: str) -> None:
@@ -1724,12 +1776,12 @@ class BotslabModernClient(BotslabBaseApiClient):
 
         # 2. Fallback to model-specific individual TSL actions if ResetConsumablesLife is not available
         success = False
-        last_error = None
+        last_error: Exception | None = None
         for action in tsl_fallbacks:
             try:
                 res = await self.invoke_sync(sn, product_key, action, {})
                 code = res.get("code") if isinstance(res, dict) else None
-                data = res.get("data") if isinstance(res, dict) else {}
+                data = res.get("data") if isinstance(res, dict) and isinstance(res.get("data"), dict) else {}
                 errmsg = str(data.get("errmsg", ""))
                 if code in (0, "0") and "does not exist" not in errmsg:
                     _LOGGER.info(
@@ -1741,8 +1793,10 @@ class BotslabModernClient(BotslabBaseApiClient):
                 last_error = err
                 continue
 
-        if not success and code_int < 0 and last_error:
-            raise BotslabCommandError(f"Reset consumable {canonical} failed: {last_error}")
+        if not success and (code_int < 0 or last_error is not None):
+            raise BotslabCommandError(
+                f"Reset consumable {canonical} failed: {last_error or 'unsupported consumable'}"
+            )
 
     async def get_firmware_version(self, sn: str, product_key: str) -> str:
         """Fetch firmware version from Botslab OTA check."""
@@ -1760,21 +1814,21 @@ class BotslabModernClient(BotslabBaseApiClient):
         }
 
         try:
-            async with self.session.post(
+            data = await self._request_json_with_retry(
+                "post",
                 url,
+                operation="get_firmware_version",
                 params=params,
                 headers=self._headers("application/x-www-form-urlencoded"),
                 data=body,
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                data = await resp.json(content_type=None)
-                if (
-                    isinstance(data, dict)
-                    and data.get("code") == 0
-                    and isinstance(data.get("data"), list)
-                    and data["data"]
-                ):
-                    return str(data["data"][0].get("current_version") or "-")
+            )
+            if (
+                isinstance(data, dict)
+                and data.get("code") == 0
+                and isinstance(data.get("data"), list)
+                and data["data"]
+            ):
+                return str(data["data"][0].get("current_version") or "-")
         except Exception as err:
             _LOGGER.debug("Failed to fetch firmware version for %s: %s", sn, err)
 
@@ -1989,7 +2043,8 @@ class BotslabModernClient(BotslabBaseApiClient):
                 "SetCleanPolicyList",
                 {"CleanPolicyList": json.dumps(policy, separators=(",", ":"))},
             )
-            policy_req = (res_policy or {}).get("data", {}).get("request_id")
+            d_policy = res_policy.get("data") if isinstance(res_policy, dict) else None
+            policy_req = d_policy.get("request_id") if isinstance(d_policy, dict) else None
             if policy_req:
                 await self.wait_async_reply(policy_req, timeout=3)
         except Exception as policy_err:
@@ -2016,7 +2071,8 @@ class BotslabModernClient(BotslabBaseApiClient):
                     "Url": uploaded_url,
                 },
             )
-            req_id = (res or {}).get("data", {}).get("request_id")
+            d_start = res.get("data") if isinstance(res, dict) else None
+            req_id = d_start.get("request_id") if isinstance(d_start, dict) else None
             if req_id:
                 reply_ok = await self.wait_async_reply(req_id, timeout=10)
                 _LOGGER.debug("StartCleanInAreas reply for %s: ok=%s", sn, reply_ok)
@@ -2143,10 +2199,14 @@ class BotslabModernClient(BotslabBaseApiClient):
                 "ZonesList": json.dumps(zones_payload, separators=(",", ":")),
             },
         )
-        d_zones = (res or {}).get("data")
+        d_zones = res.get("data") if isinstance(res, dict) else None
         req_id = d_zones.get("request_id") if isinstance(d_zones, dict) else None
         if req_id:
-            await self.wait_async_reply(req_id, timeout=5)
+            reply_ok = await self.wait_async_reply(req_id, timeout=5)
+            if not reply_ok:
+                raise BotslabCommandError(
+                    f"SetZones failed or timed out for {sn}; aborting StartCleanInZones"
+                )
 
         await self.invoke_sync(sn, product_key, "StartCleanInZones", {})
 
@@ -2286,7 +2346,8 @@ class BotslabModernClient(BotslabBaseApiClient):
         res = await self.invoke_async(
             sn, product_key, "StartSyncMapPkgToOss", {"SyncDuration": int(sync_duration)}
         )
-        req_id = (res or {}).get("data", {}).get("request_id")
+        inner = res.get("data") if isinstance(res, dict) else None
+        req_id = inner.get("request_id") if isinstance(inner, dict) else None
         if req_id:
             await self.wait_async_reply(req_id, timeout=5)
         return res or {}
@@ -2361,7 +2422,10 @@ class BotslabModernClient(BotslabBaseApiClient):
             "GetCleanTrackWithPosIdx",
             {"StartPosIndex": int(start_idx)},
         )
-        raw = res.get("data", {}).get("result") or res.get("result")
+        inner = res.get("data") if isinstance(res, dict) else None
+        raw = (inner.get("result") if isinstance(inner, dict) else None) or (
+            res.get("result") if isinstance(res, dict) else None
+        )
         outer = json.loads(raw) if isinstance(raw, str) else (raw or {})
         tk = outer.get("Track", outer)
         return json.loads(tk) if isinstance(tk, str) else (tk or {})
@@ -2398,33 +2462,33 @@ class BotslabModernClient(BotslabBaseApiClient):
         q = self._base_query(ts, nonce, sig)
         body = {"product_key": product_key}
         try:
-            async with self.session.post(
+            data = await self._request_json_with_retry(
+                "post",
                 url,
+                operation="get_dsl",
                 params=q,
                 headers=self._headers("application/x-www-form-urlencoded"),
                 data=body,
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                data = await resp.json(content_type=None)
-                if isinstance(data, dict) and data.get("code") == 0:
-                    inner = data.get("data") or {}
-                    if isinstance(inner, str):
+            )
+            if isinstance(data, dict) and data.get("code") == 0:
+                inner = data.get("data") or {}
+                if isinstance(inner, str):
+                    try:
+                        inner = json.loads(inner)
+                    except ValueError:
+                        return {}
+                if isinstance(inner, dict) and "dsl" in inner:
+                    raw_dsl = inner.get("dsl")
+                    if isinstance(raw_dsl, str):
                         try:
-                            inner = json.loads(inner)
+                            parsed_dsl = json.loads(raw_dsl)
+                            if isinstance(parsed_dsl, dict):
+                                return parsed_dsl
                         except ValueError:
-                            return {}
-                    if isinstance(inner, dict) and "dsl" in inner:
-                        raw_dsl = inner.get("dsl")
-                        if isinstance(raw_dsl, str):
-                            try:
-                                parsed_dsl = json.loads(raw_dsl)
-                                if isinstance(parsed_dsl, dict):
-                                    return parsed_dsl
-                            except ValueError:
-                                pass
-                        elif isinstance(raw_dsl, dict):
-                            return raw_dsl
-                    return inner if isinstance(inner, dict) else {}
+                            pass
+                    elif isinstance(raw_dsl, dict):
+                        return raw_dsl
+                return inner if isinstance(inner, dict) else {}
         except Exception as err:
             _LOGGER.debug("Failed to fetch TSL DSL schema for %s: %s", product_key, err)
         return {}
@@ -2495,33 +2559,33 @@ class BotslabModernClient(BotslabBaseApiClient):
         q = self._base_query(ts, nonce, sig)
         body = {"product_key": product_key, "device_name": sn}
         try:
-            async with self.session.post(
+            data = await self._request_json_with_retry(
+                "post",
                 url,
+                operation="get_multi_maps",
                 params=q,
                 headers=self._headers("application/x-www-form-urlencoded"),
                 data=body,
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-            ) as resp:
-                data = await resp.json(content_type=None)
-                if isinstance(data, dict) and data.get("code") == 0:
-                    inner = data.get("data") or {}
-                    if isinstance(inner, str):
+            )
+            if isinstance(data, dict) and data.get("code") == 0:
+                inner = data.get("data") or {}
+                if isinstance(inner, str):
+                    try:
+                        inner = json.loads(inner)
+                    except ValueError:
+                        return {}
+                if isinstance(inner, dict) and "dsl" in inner:
+                    raw_dsl = inner.get("dsl")
+                    if isinstance(raw_dsl, str):
                         try:
-                            inner = json.loads(inner)
+                            parsed_dsl = json.loads(raw_dsl)
+                            if isinstance(parsed_dsl, dict):
+                                return parsed_dsl
                         except ValueError:
-                            return {}
-                    if isinstance(inner, dict) and "dsl" in inner:
-                        raw_dsl = inner.get("dsl")
-                        if isinstance(raw_dsl, str):
-                            try:
-                                parsed_dsl = json.loads(raw_dsl)
-                                if isinstance(parsed_dsl, dict):
-                                    return parsed_dsl
-                            except ValueError:
-                                pass
-                        elif isinstance(raw_dsl, dict):
-                            return raw_dsl
-                    return inner if isinstance(inner, dict) else {}
+                            pass
+                    elif isinstance(raw_dsl, dict):
+                        return raw_dsl
+                return inner if isinstance(inner, dict) else {}
         except Exception as err:
             _LOGGER.debug("Failed to fetch multi maps for %s: %s", sn, err)
         return {}
@@ -2534,11 +2598,18 @@ class BotslabModernClient(BotslabBaseApiClient):
         map_entry: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Switch active map to a saved floor."""
+        async def _probe(action: str, params: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return await self.invoke_sync(sn, product_key, action, params)
+            except BotslabCommandError as err:
+                resp = getattr(err, "response", None)
+                if isinstance(resp, dict):
+                    return resp
+                raise
+
         clean_id_str = str(map_id).strip()
         # 1. Primary: Modern Botslab TSL RecoverRecordedMap with CleanID
-        res = await self.invoke_sync(
-            sn, product_key, SERVICE_RECOVER_RECORDED_MAP, {"CleanID": clean_id_str}
-        )
+        res = await _probe(SERVICE_RECOVER_RECORDED_MAP, {"CleanID": clean_id_str})
         if _response_succeeded(res):
             return res
 
@@ -2555,9 +2626,7 @@ class BotslabModernClient(BotslabBaseApiClient):
             if map_entry.get("file_id"):
                 full_payload["FileID"] = str(map_entry["file_id"])
             if len(full_payload) > 1:
-                res_full = await self.invoke_sync(
-                    sn, product_key, SERVICE_RECOVER_RECORDED_MAP, full_payload
-                )
+                res_full = await _probe(SERVICE_RECOVER_RECORDED_MAP, full_payload)
                 if _response_succeeded(res_full):
                     return res_full
                 res = res_full
@@ -2570,17 +2639,13 @@ class BotslabModernClient(BotslabBaseApiClient):
 
         # 2. Try with integer mapId only when map_id is actually numeric and service exists
         if int_map_id > 0 and not _is_missing_dsl_service(res):
-            res_map = await self.invoke_sync(
-                sn, product_key, SERVICE_RECOVER_RECORDED_MAP, {"mapId": int_map_id}
-            )
+            res_map = await _probe(SERVICE_RECOVER_RECORDED_MAP, {"mapId": int_map_id})
             if _response_succeeded(res_map):
                 return res_map
 
         # 3. Fallback to legacy SetFromMap only when numeric MapID is available
         if int_map_id > 0:
-            res_legacy = await self.invoke_sync(
-                sn, product_key, SERVICE_SET_FROM_MAP, {"MapID": int_map_id}
-            )
+            res_legacy = await _probe(SERVICE_SET_FROM_MAP, {"MapID": int_map_id})
             if _response_succeeded(res_legacy):
                 return res_legacy
             # Never mask the real RecoverRecordedMap error when SetFromMap does not exist on this model
@@ -2599,11 +2664,18 @@ class BotslabModernClient(BotslabBaseApiClient):
         self, sn: str, product_key: str, map_id: int | str
     ) -> dict[str, Any]:
         """Delete saved floor map."""
+        async def _probe(action: str, params: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return await self.invoke_sync(sn, product_key, action, params)
+            except BotslabCommandError as err:
+                resp = getattr(err, "response", None)
+                if isinstance(resp, dict):
+                    return resp
+                raise
+
         clean_id_str = str(map_id).strip()
         # 1. Primary: Modern Botslab TSL DeleteRecordedMap with CleanID
-        res = await self.invoke_sync(
-            sn, product_key, SERVICE_DELETE_RECORDED_MAP, {"CleanID": clean_id_str}
-        )
+        res = await _probe(SERVICE_DELETE_RECORDED_MAP, {"CleanID": clean_id_str})
         if _response_succeeded(res):
             return res
 
@@ -2614,17 +2686,13 @@ class BotslabModernClient(BotslabBaseApiClient):
 
         # 2. Try with integer mapId only when numeric and service exists
         if int_map_id > 0 and not _is_missing_dsl_service(res):
-            res_map = await self.invoke_sync(
-                sn, product_key, SERVICE_DELETE_RECORDED_MAP, {"mapId": int_map_id}
-            )
+            res_map = await _probe(SERVICE_DELETE_RECORDED_MAP, {"mapId": int_map_id})
             if _response_succeeded(res_map):
                 return res_map
 
         # 3. Fallback to legacy deleteMap only when numeric
         if int_map_id > 0:
-            res_legacy = await self.invoke_sync(
-                sn, product_key, SERVICE_DELETE_MAP, {"MapID": int_map_id}
-            )
+            res_legacy = await _probe(SERVICE_DELETE_MAP, {"MapID": int_map_id})
             if _response_succeeded(res_legacy):
                 return res_legacy
             if not _is_missing_dsl_service(res_legacy):

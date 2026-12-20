@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import os
-import random
+import secrets
 import string
 import urllib.parse
 
@@ -198,7 +198,9 @@ def des_cbc_encrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
 
 
 def des_cbc_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
-    """DES CBC PKCS#7 decryption."""
+    """DES CBC PKCS#7 decryption with full block-length and padding validation."""
+    if not data or len(data) % 8 != 0:
+        raise ValueError(f"Invalid DES ciphertext length: {len(data)}")
     subkeys = _des_generate_subkeys(key)[::-1]
     out = bytearray()
     prev = iv
@@ -209,38 +211,82 @@ def des_cbc_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
         out.extend(xored)
         prev = block
     pad = out[-1]
-    if pad < 1 or pad > 8:
+    if pad < 1 or pad > 8 or any(b != pad for b in out[-pad:]):
         raise ValueError(f"Invalid PKCS padding: {pad}")
     return bytes(out[:-pad])
+
+
+def _read_der_length(buf: bytes, pos: int) -> tuple[int, int]:
+    """Parse an ASN.1 DER length field starting at ``pos``."""
+    if pos >= len(buf):
+        raise ValueError("Truncated DER length")
+    first = buf[pos]
+    pos += 1
+    if first < 0x80:
+        return first, pos
+    num_bytes = first & 0x7F
+    if num_bytes == 0 or pos + num_bytes > len(buf):
+        raise ValueError("Invalid DER length encoding")
+    length = int.from_bytes(buf[pos : pos + num_bytes], "big")
+    return length, pos + num_bytes
+
+
+def _parse_rsa_spki_der(der: bytes) -> tuple[int, int]:
+    """Extract RSA modulus ``n`` and exponent ``e`` from SubjectPublicKeyInfo DER."""
+    if not der or der[0] != 0x30:
+        raise ValueError("Invalid SPKI DER: expected outer SEQUENCE")
+    outer_len, pos = _read_der_length(der, 1)
+    end = pos + outer_len
+    if end > len(der):
+        raise ValueError("Truncated SPKI DER")
+    # Skip AlgorithmIdentifier SEQUENCE
+    if pos >= end or der[pos] != 0x30:
+        raise ValueError("Invalid SPKI DER: missing AlgorithmIdentifier")
+    alg_len, pos = _read_der_length(der, pos + 1)
+    pos += alg_len
+    # Read BIT STRING containing RSAPublicKey SEQUENCE
+    if pos >= end or der[pos] != 0x03:
+        raise ValueError("Invalid SPKI DER: missing BIT STRING")
+    bit_len, pos = _read_der_length(der, pos + 1)
+    if pos >= end or bit_len < 1 or der[pos] != 0x00:
+        raise ValueError("Invalid SPKI DER: bad BIT STRING padding")
+    pos += 1
+    if pos >= end or der[pos] != 0x30:
+        raise ValueError("Invalid RSAPublicKey DER: expected SEQUENCE")
+    _, pos = _read_der_length(der, pos + 1)
+    # INTEGER n
+    if pos >= end or der[pos] != 0x02:
+        raise ValueError("Invalid RSAPublicKey DER: missing modulus INTEGER")
+    n_len, pos = _read_der_length(der, pos + 1)
+    if pos + n_len > end or n_len <= 0:
+        raise ValueError("Invalid RSAPublicKey DER: truncated modulus")
+    n = int.from_bytes(der[pos : pos + n_len], "big")
+    pos += n_len
+    # INTEGER e
+    if pos >= end or der[pos] != 0x02:
+        raise ValueError("Invalid RSAPublicKey DER: missing exponent INTEGER")
+    e_len, pos = _read_der_length(der, pos + 1)
+    if pos + e_len > end or e_len <= 0:
+        raise ValueError("Invalid RSAPublicKey DER: truncated exponent")
+    e = int.from_bytes(der[pos : pos + e_len], "big")
+    if n <= 0 or e <= 1:
+        raise ValueError("Invalid RSA key parameters")
+    return n, e
 
 
 # --- RSA PKCS1 Encryption ---
 def rsa_encrypt_pkcs1(plaintext: bytes, pubkey_b64: str) -> bytes:
     """Encrypt plaintext using RSA public key with PKCS#1 v1.5 padding."""
-    der = base64.b64decode(pubkey_b64)
-    # Parse SubjectPublicKeyInfo DER to extract modulus (n) and exponent (e)
-    # Standard format: SEQUENCE { SEQUENCE { OID, NULL }, BIT STRING { SEQUENCE { INTEGER n, INTEGER e } } }
-    idx = der.find(b"\x02\x81\x81\x00")
-    if idx != -1:
-        n_bytes = der[idx + 4 : idx + 4 + 128]
-        idx2 = idx + 4 + 128
-        assert der[idx2] == 0x02
-        e_len = der[idx2 + 1]
-        e_bytes = der[idx2 + 2 : idx2 + 2 + e_len]
-        n = int.from_bytes(n_bytes, "big")
-        e = int.from_bytes(e_bytes, "big")
-    else:
-        # Fallback to known Qihoo QUC RSA 1024-bit modulus
-        n = int(
-            "bda0d6470d7c86c4d35f0617e4ffe580b635444f5b0b590ada0c12c7774f36d4ec38ca9ea9fb3bc707ac9749412ddbf94b556ed0d3f4551eec67c2d83a70a61d0c89ea3339d22c82a35cf91de837dfb7c9f3f2f90e752525cd0b44dd3e1dbda6a06c7efa941181db0b8b34e5740f651c532bd1bb6a6e2ad623803366fced1aa5",
-            16,
-        )
-        e = 65537
+    try:
+        der = base64.b64decode(pubkey_b64, validate=True)
+    except Exception as err:
+        raise ValueError(f"Invalid base64 RSA public key: {err}") from err
 
-    k = 128  # 1024 bits = 128 bytes
+    n, e = _parse_rsa_spki_der(der)
+    k = (n.bit_length() + 7) // 8
     m_len = len(plaintext)
     if m_len > k - 11:
-        raise ValueError(f"Message too long for RSA 1024: {m_len} bytes")
+        raise ValueError(f"Message too long for RSA-{k * 8}: {m_len} bytes")
 
     ps_len = k - m_len - 3
     ps = bytearray()
@@ -261,8 +307,8 @@ def md5_hex(text: str) -> str:
 
 
 def rand_str(n: int, alphabet: str = _ALPHANUM) -> str:
-    """Generate a random alphanumeric string."""
-    return "".join(random.choice(alphabet) for _ in range(n))
+    """Generate a cryptographically secure random alphanumeric string."""
+    return "".join(secrets.choice(alphabet) for _ in range(n))
 
 
 def gen_key_material() -> str:

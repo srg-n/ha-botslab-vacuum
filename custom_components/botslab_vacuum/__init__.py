@@ -430,6 +430,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> b
             get_push_key=lambda: api.push_key,
             on_push=lambda payload: hass.async_create_task(coordinator.async_on_push(payload)),
             ensure_session=coordinator.ensure_valid_session,
+            is_auth_failed=lambda: coordinator.auth_failed,
         )
         qpush_task = hass.async_create_background_task(
             qpush.run(), name=f"china_qpush_{entry.entry_id}"
@@ -441,6 +442,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BotslabConfigEntry) -> b
             get_alias=lambda: api.push_alias,
             on_push=lambda payload: hass.async_create_task(coordinator.async_on_push(payload)),
             ensure_session=coordinator.ensure_valid_session,
+            is_auth_failed=lambda: coordinator.auth_failed,
         )
         qpush_task = hass.async_create_background_task(
             qpush.run(), name=f"qpush_{entry.entry_id}"

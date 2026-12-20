@@ -245,7 +245,7 @@ async def async_login(
     if not qid and q:
         qid = derive_qid(q)
 
-    _LOGGER.info("QUC login successful for %s (qid: %s)", email, qid)
+    _LOGGER.debug("QUC login successful (qid_present=%s)", bool(qid))
     return {"q": q, "t": t, "qid": qid}
 
 

@@ -846,10 +846,13 @@ def test_decode_china_push():
     assert decode_china_push('{"data": ""}', "") is None
     assert decode_china_push("malformed", "key") is None
 
-    # Test unencrypted payload (encrypt: 0)
+    # Unencrypted downgrade (encrypt: 0) is rejected by default when push_key is set
     inner = json.dumps({"sn": "SN_P1", "data": {"mode": "charge", "elecReal": 88}}).encode("utf-8")
     envelope = json.dumps({"data": base64.b64encode(inner).decode("ascii"), "encrypt": 0})
-    result = decode_china_push(envelope, "some_push_key")
+    assert decode_china_push(envelope, "some_push_key") is None
+
+    # Explicit allow_plaintext=True decodes plaintext test envelopes
+    result = decode_china_push(envelope, "some_push_key", allow_plaintext=True)
     assert result is not None
     assert result[0] == "SN_P1"
     assert result[1]["mode"] == "charge"

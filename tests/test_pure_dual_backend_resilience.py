@@ -584,7 +584,7 @@ def test_decode_china_push_preserves_push_data_url_and_json_string_data() -> Non
             },
         }
     )
-    res1 = decode_china_push(env1, "0123456789abcdef")
+    res1 = decode_china_push(env1, "0123456789abcdef", allow_plaintext=True)
     assert res1 is not None
     sn1, status1 = res1
     assert sn1 == "S6SN1"
@@ -602,7 +602,7 @@ def test_decode_china_push_preserves_push_data_url_and_json_string_data() -> Non
             },
         }
     )
-    res2 = decode_china_push(env2, "0123456789abcdef")
+    res2 = decode_china_push(env2, "0123456789abcdef", allow_plaintext=True)
     assert res2 is not None
     sn2, status2 = res2
     assert sn2 == "S6SN1"
@@ -637,15 +637,15 @@ def test_resolve_legacy_map_push_variants_and_url_scheme_guard() -> None:
     )
     assert nested is not None and nested["mapId"] == 22
 
-    # Valid https pushDataUrl
+    # Valid https pushDataUrl on trusted 360 CDN host
     from_url = asyncio.run(
         api.resolve_legacy_map_push(
-            {"sn": "S6", "infoType": "20002", "data": {}, "pushDataUrl": "https://cdn.example.com/map.json"}
+            {"sn": "S6", "infoType": "20002", "data": {}, "pushDataUrl": "https://cdn.360.cn/map.json"}
         )
     )
     assert from_url is not None and from_url["mapId"] == 555
 
-    # Unsafe scheme rejected without calling session.get
+    # Unsafe scheme / untrusted host rejected without calling session.get
     session.get.reset_mock()
     rejected = asyncio.run(
         api.resolve_legacy_map_push(

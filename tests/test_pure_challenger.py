@@ -472,13 +472,8 @@ async def test_r2_get_map_json_raster_grid_borrowing():
 # ===========================================================================
 
 @pytest.mark.asyncio
-async def test_bug_1_r1_null_ip_yields_none_string_endpoint():
-    """EMPIRICAL BUG 1: qpush.py resolve_qpush_gateway returns [('None', 443)] when ip is null.
-
-    When dispatcher returns {"errno": 0, "data": [{"ip": null, "p": 443}]},
-    `resolve_qpush_gateway` turns None into 'None' string instead of falling back to
-    Frankfurt [('8.211.52.133', 443), ('8.211.52.133', 80)].
-    """
+async def test_bug_1_r1_null_ip_falls_back_cleanly():
+    """Verify resolve_qpush_gateway ignores null IPs and falls back to Frankfurt endpoints."""
     session = MagicMock(spec=aiohttp.ClientSession)
     mock_resp = MagicMock()
     mock_resp.status = 200
@@ -493,22 +488,16 @@ async def test_bug_1_r1_null_ip_yields_none_string_endpoint():
     session.get.return_value.__aenter__.return_value = mock_resp
 
     res = await resolve_qpush_gateway(session)
-    assert res == [("None", 443)], "Bug confirmed: returned ('None', 443) instead of fallback"
+    assert res == [("8.211.52.133", 443), ("8.211.52.133", 80)]
 
 
 @pytest.mark.asyncio
-async def test_bug_2_r2_start_sync_map_to_oss_crashes_on_null_data():
-    """EMPIRICAL BUG 2: api.py start_sync_map_to_oss crashes with AttributeError on {"data": null}.
-
-    Line 2005: `req_id = (res or {}).get("data", {}).get("request_id")`.
-    When `invoke_async` returns a failure response with {"code": 1001, "msg": "fail", "data": None},
-    `.get("data", {})` evaluates to None. Calling `.get("request_id")` on None raises:
-    AttributeError: 'NoneType' object has no attribute 'get'.
-    """
+async def test_bug_2_r2_start_sync_map_to_oss_handles_null_data():
+    """Verify start_sync_map_to_oss handles {'data': None} without raising AttributeError."""
     session = MagicMock()
     api = BotslabVacuumApi(session, "eu1", "m2", "q", "t")
     api.invoke_async = AsyncMock(return_value={"code": 1001, "msg": "fail", "data": None})
 
-    with pytest.raises(AttributeError, match="'NoneType' object has no attribute 'get'"):
-        await api.start_sync_map_to_oss("SN_TEST", "PK_TEST")
+    res = await api.start_sync_map_to_oss("SN_TEST", "PK_TEST")
+    assert res["code"] == 1001
 

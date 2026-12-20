@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ipaddress
 import json
 import logging
 import time
@@ -51,6 +52,45 @@ from .exceptions import BotslabCommandError
 from .quc_login import BotslabApiError, BotslabAuthError
 
 _LOGGER = logging.getLogger(__name__)
+
+_TRUSTED_PUSH_DATA_DOMAINS: tuple[str, ...] = (
+    "360.cn",
+    "360safe.com",
+    "botslab.com",
+    "aliyuncs.com",
+    "qhimg.com",
+    "qhres2.com",
+    "qhstatic.com",
+    "qihucdn.com",
+)
+
+
+def _is_safe_push_data_url(raw_url: str) -> bool:
+    """Allow only HTTPS URLs on trusted Botslab/360/OSS hosts (blocks SSRF)."""
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if parsed.port not in (None, 443):
+        return False
+    host = parsed.hostname.lower().rstrip(".")
+    if not host or host in ("localhost", "localhost.localdomain"):
+        return False
+    if host.endswith((".local", ".internal", ".arpa")):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False  # Reject all raw IP literals (loopback, RFC1918, metadata, etc.)
+    except ValueError:
+        pass
+    return any(
+        host == domain or host.endswith(f".{domain}")
+        for domain in _TRUSTED_PUSH_DATA_DOMAINS
+    )
 
 
 def _as_json_dict(value: Any) -> dict[str, Any] | None:
@@ -169,9 +209,9 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         self.push_key = res.get("pushKey")
         self.push_alias = sid
         _LOGGER.debug(
-            "Legacy 360 login successful. sid: %s..., pushKey: %s...",
-            sid[:8],
-            (self.push_key or "")[:8],
+            "Legacy 360 login successful (has_sid=%s, has_push_key=%s)",
+            bool(self.sid),
+            bool(self.push_key),
         )
         return res
 
@@ -285,19 +325,21 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
 
         push_url = doc.get("pushDataUrl")
         if isinstance(push_url, str) and push_url.strip():
-            parsed = urllib.parse.urlsplit(push_url.strip())
-            if parsed.scheme in {"http", "https"} and parsed.netloc:
+            cleaned_url = push_url.strip()
+            if _is_safe_push_data_url(cleaned_url):
                 try:
                     downloaded = await self._request_json_with_retry(
                         "get",
-                        push_url.strip(),
+                        cleaned_url,
                         operation="Legacy 360 map push download",
                         total_timeout=15.0,
+                        allow_redirects=False,
                     )
                     return await self.resolve_legacy_map_push(downloaded, depth=depth + 1)
                 except Exception as err:
                     _LOGGER.debug("Legacy 360 pushDataUrl download failed: %s", err)
                     return None
+            _LOGGER.warning("Rejected untrusted Legacy 360 pushDataUrl")
             return None
 
         info_type = str(doc.get("infoType") or "")
