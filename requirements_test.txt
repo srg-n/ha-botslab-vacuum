@@ -17,3 +17,10 @@ pytest-asyncio>=0.24
 # numpy, which PyTurboJPEG needs at import, comes from the pinned
 # pytest-homeassistant-custom-component.
 PyTurboJPEG==2.5.0
+
+# home-assistant-bluetooth==2.0.0 pulls habluetooth>=4.0 with no upper bound,
+# while pytest-homeassistant-custom-component==0.13.371 patches
+# habluetooth.util.recover_adapter in its autouse mock_bluetooth_adapters
+# fixture. habluetooth 10.0.0 replaced recover_adapter with
+# recover_adapter_with_result, breaking fixture setup on every test.
+habluetooth<10
