@@ -113,11 +113,15 @@ async def test_ws_get_map_preview_handles_partial_errors():
     coord.async_get_map_preview = AsyncMock(side_effect=fake_preview)
 
     conn = MagicMock()
+    conn.user = None
+    fn = ws_get_map_preview
+    while hasattr(fn, "__wrapped__"):
+        fn = fn.__wrapped__
     with patch(
         "custom_components.botslab_vacuum.websocket.resolve_device_by_entity_id",
         return_value=(coord, dev),
     ):
-        await ws_get_map_preview(
+        await fn(
             MagicMock(), conn, {"id": 7, "type": f"{DOMAIN}/map_preview", "entity_id": "vacuum.s8"}
         )
 
