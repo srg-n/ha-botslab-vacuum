@@ -436,8 +436,8 @@ def register_services(hass: HomeAssistant) -> None:
                     )
                 for name in wanted_names:
                     rid = name_map.get(name)
-                    if rid and rid not in target_ids:
-                        target_ids.append(rid)
+                    if rid is not None and str(rid).strip() != "" and str(rid) not in target_ids:
+                        target_ids.append(str(rid))
 
             target_ids = list(dict.fromkeys(target_ids))
             if not target_ids:
