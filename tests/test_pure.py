@@ -817,6 +817,36 @@ async def test_legacy_360_clean_rooms_falls_back_to_clean_record():
 
 
 @pytest.mark.asyncio
+async def test_legacy_360_clean_rooms_s6_without_smart_area_and_malformed_value():
+    """Malformed non-list smartArea.value falls back to record, and S6 without smartArea still raises."""
+    from unittest.mock import AsyncMock, MagicMock
+    from custom_components.botslab_vacuum.api import BotslabVacuumApi
+    from custom_components.botslab_vacuum.exceptions import BotslabCommandError
+
+    api_r = BotslabVacuumApi(MagicMock(), "cn", "m2", "q", "t")
+    api_r.clean_rooms = BotslabVacuumApi._raw_clean_rooms.__get__(api_r, BotslabVacuumApi)
+    # Patch on facade (api_r.request_legacy_live_map) to confirm target delegation works
+    api_r.request_legacy_live_map = AsyncMock(return_value={"cleanId": "live", "smartArea": {"value": "invalid"}})
+    api_r.get_latest_clean_record = AsyncMock(return_value={"cleanId": "s6_rec", "map": "x"})
+
+    with pytest.raises(BotslabCommandError, match="smartArea"):
+        await api_r.clean_rooms("SN_S6", "S6", ["0"])
+    api_r.request_legacy_live_map.assert_awaited_once()
+    api_r.get_latest_clean_record.assert_awaited_once()
+
+
+def test_parse_room_ids_preserves_zero_and_rejects_booleans():
+    """Integer room ID 0 is preserved while booleans are ignored."""
+    from custom_components.botslab_vacuum.services import _parse_room_ids
+
+    assert _parse_room_ids(0) == ["0"]
+    assert _parse_room_ids([0, "1", True, False]) == ["0", "1"]
+    assert _parse_room_ids(True) == []
+    assert _parse_room_ids(False) == []
+    assert _parse_room_ids([{"id": 0}, {"room_id": 2}, {"id": True}]) == ["0", "2"]
+
+
+@pytest.mark.asyncio
 async def test_legacy_360_clean_zone():
     """Verify clean_zone on legacy 360 sends composite 30000 command (21023 + 21005)."""
     from unittest.mock import AsyncMock, MagicMock

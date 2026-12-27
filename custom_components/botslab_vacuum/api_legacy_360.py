@@ -676,7 +676,7 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         """
         live_map: dict[str, Any] | None = None
         try:
-            live_map = await self.request_legacy_live_map(sn, wait_timeout=5.0)
+            live_map = await self.target.request_legacy_live_map(sn, wait_timeout=5.0)
         except BotslabAuthError:
             raise
         except Exception as err:
@@ -697,7 +697,7 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         clean_id = ""
         if isinstance(live_map, dict):
             raw_area = live_map.get("smartArea")
-            if isinstance(raw_area, dict) and raw_area.get("value"):
+            if isinstance(raw_area, dict) and isinstance(raw_area.get("value"), list) and raw_area["value"]:
                 smart_area = raw_area
             clean_id = str(live_map.get("cleanId") or live_map.get("CleanID") or "").strip()
 
@@ -709,13 +709,13 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
                         "Cannot clean rooms: no live map or clean record available from 360 cloud"
                     )
                 raw_area = rec.get("smartArea")
-                if isinstance(raw_area, dict) and raw_area.get("value"):
+                if isinstance(raw_area, dict) and isinstance(raw_area.get("value"), list) and raw_area["value"]:
                     smart_area = raw_area
                     source = "clean_record"
             if not clean_id and rec:
                 clean_id = str(rec.get("cleanId") or "").strip()
 
-        if not isinstance(smart_area, dict) or not smart_area.get("value"):
+        if not isinstance(smart_area, dict) or not isinstance(smart_area.get("value"), list) or not smart_area["value"]:
             raise BotslabCommandError(
                 "Room partitioning (smartArea) is not supported by 360 S6 / legacy firmware. "
                 "Please use full cleaning or zone cleaning (clean_zone) instead."

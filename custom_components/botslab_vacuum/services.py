@@ -85,7 +85,7 @@ _TARGET_SCHEMA_FIELDS: dict[Any, Any] = {
 
 def _parse_room_ids(raw: Any) -> list[str]:
     """Normalize various room ID inputs (int, str, JSON list, dict list) into list of str IDs."""
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return []
     if isinstance(raw, (int, float)):
         return [str(int(raw))]
@@ -107,10 +107,14 @@ def _parse_room_ids(raw: Any) -> list[str]:
     if isinstance(raw, (list, tuple, set)):
         result: list[str] = []
         for item in raw:
+            if isinstance(item, bool):
+                continue
             if isinstance(item, dict):
                 rid = item.get("id") if item.get("id") is not None else item.get("room_id")
-                if rid is not None:
-                    result.append(str(rid).strip())
+                if rid is not None and not isinstance(rid, bool):
+                    s = str(rid).strip()
+                    if s:
+                        result.append(s)
             elif isinstance(item, (list, tuple)):
                 result.extend(_parse_room_ids(item))
             elif item is not None:
@@ -401,13 +405,12 @@ def register_services(hass: HomeAssistant) -> None:
         return selected
 
     async def handle_clean_rooms(call: ServiceCall) -> None:
-        raw_rooms = (
-            call.data.get(ATTR_ROOM_IDS)
-            or call.data.get("segments")
-            or call.data.get("room_id")
-            or call.data.get("rooms")
-            or call.data.get("selection")
-        )
+        raw_rooms = None
+        for key in (ATTR_ROOM_IDS, "segments", "room_id", "rooms", "selection"):
+            val = call.data.get(key)
+            if val is not None and val != "" and val != []:
+                raw_rooms = val
+                break
         room_names = call.data.get(ATTR_ROOM_NAMES)
         repeat = call.data.get(ATTR_REPEAT_TIMES) or call.data.get("repeats") or 1
         try:
