@@ -740,6 +740,58 @@ async def test_legacy_360_clean_rooms():
     api_r = BotslabVacuumApi(MagicMock(), "cn", "m2", "q", "t")
     # Bind original unpatched method
     api_r.clean_rooms = BotslabVacuumApi._raw_clean_rooms.__get__(api_r, BotslabVacuumApi)
+    api_r._legacy_client.request_legacy_live_map = AsyncMock(
+        return_value={
+            "cleanId": "live_clean_123",
+            "smartArea": {
+                "activeIds": [],
+                "cleanTimes": 1,
+                "value": [
+                    {"id": "0", "name": "Room 0"},
+                    {"id": 1, "name": "Room 1"},
+                    {"id": 2, "name": "Room 2"},
+                ],
+            },
+        }
+    )
+    api_r.get_latest_clean_record = AsyncMock(
+        return_value={
+            "cleanId": "stale_record",
+            "smartArea": {
+                "activeIds": [],
+                "cleanTimes": 1,
+                "value": [{"id": 9, "name": "Stale"}],
+            },
+        }
+    )
+    ctx = MagicMock()
+    mock_resp = MagicMock()
+    mock_resp.json = AsyncMock(return_value={"errno": 0})
+    ctx.__aenter__ = AsyncMock(return_value=mock_resp)
+    ctx.__aexit__ = AsyncMock(return_value=None)
+    api_r.session.post.return_value = ctx
+
+    await api_r.clean_rooms("SN123", "pk", ["0", "1"], repeat_times=2)
+    assert api_r._legacy_cached_status["SN123"] == "cleaning"
+    api_r.get_latest_clean_record.assert_not_awaited()
+    body = api_r.session.post.call_args.kwargs["data"]
+    assert body["cleanId"] == "live_clean_123"
+    area = json.loads(body["areaSetting"])
+    assert area["activeIds"] == [0, 1]
+    assert area["value"][0]["id"] == 0
+    assert area["value"][0]["active"] == "normal"
+    assert area["value"][2]["active"] is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_360_clean_rooms_falls_back_to_clean_record():
+    """When the live map has no rooms, room clean still uses the latest record."""
+    from unittest.mock import AsyncMock, MagicMock
+    from custom_components.botslab_vacuum.api import BotslabVacuumApi
+
+    api_r = BotslabVacuumApi(MagicMock(), "cn", "m2", "q", "t")
+    api_r.clean_rooms = BotslabVacuumApi._raw_clean_rooms.__get__(api_r, BotslabVacuumApi)
+    api_r._legacy_client.request_legacy_live_map = AsyncMock(return_value={"mapId": 7})
     api_r.get_latest_clean_record = AsyncMock(
         return_value={
             "cleanId": "clean_123",
@@ -758,7 +810,10 @@ async def test_legacy_360_clean_rooms():
     api_r.session.post.return_value = ctx
 
     await api_r.clean_rooms("SN123", "pk", ["1", "2"], repeat_times=2)
-    assert api_r._legacy_cached_status["SN123"] == "cleaning"
+    body = api_r.session.post.call_args.kwargs["data"]
+    assert body["cleanId"] == "clean_123"
+    area = json.loads(body["areaSetting"])
+    assert area["activeIds"] == [1, 2]
 
 
 @pytest.mark.asyncio
@@ -2620,6 +2675,7 @@ async def test_legacy_360_app_login_and_clean_rooms_without_clean_id():
             ]
         },
     }
+    api._legacy_client.request_legacy_live_map = AsyncMock(return_value=None)
     api.get_latest_clean_record = AsyncMock(return_value=mock_record)
 
     mock_resp = MagicMock()
@@ -2630,6 +2686,8 @@ async def test_legacy_360_app_login_and_clean_rooms_without_clean_id():
     # Calling clean_rooms should complete cleanly without NameError: name 'time' is not defined
     await api.clean_rooms("SN_123", "PK_123", ["1"])
     assert session.post.called
+    body = session.post.call_args.kwargs["data"]
+    assert body["cleanId"].startswith("SN_123-")
 
 
 def test_active_floor_select_deduplicates_duplicate_names():

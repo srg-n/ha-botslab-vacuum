@@ -651,6 +651,79 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         """Public alias for _legacy_360_get_properties."""
         return await self._legacy_360_get_properties(sn, product_key)
 
+
+    @staticmethod
+    def _coerce_room_id(value: Any) -> int | None:
+        """Return a room id as int, keeping valid 0 and rejecting blanks."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            text = str(value).strip()
+            if text == "":
+                return None
+            return int(text)
+        except (TypeError, ValueError):
+            return None
+
+    async def _legacy_room_clean_source(
+        self, sn: str
+    ) -> tuple[dict[str, Any], str, str]:
+        """Return smartArea, cleanId and source label for legacy room cleaning.
+
+        Prefer a freshly requested live MapInfo document, matching the native
+        app. Fall back to the latest finished clean record only when the live
+        map has no room partitioning.
+        """
+        live_map: dict[str, Any] | None = None
+        try:
+            live_map = await self.request_legacy_live_map(sn, wait_timeout=5.0)
+        except BotslabAuthError:
+            raise
+        except Exception as err:
+            _LOGGER.debug("Legacy 360 live map refresh before room clean failed: %s", err)
+            cached = self._legacy_live_maps.get(sn)
+            live_map = cached if isinstance(cached, dict) else None
+
+        record: dict[str, Any] | None = None
+
+        async def _record() -> dict[str, Any] | None:
+            nonlocal record
+            if record is None:
+                record = await self.target.get_latest_clean_record(sn)
+            return record
+
+        smart_area: dict[str, Any] | None = None
+        source = "live_map"
+        clean_id = ""
+        if isinstance(live_map, dict):
+            raw_area = live_map.get("smartArea")
+            if isinstance(raw_area, dict) and raw_area.get("value"):
+                smart_area = raw_area
+            clean_id = str(live_map.get("cleanId") or live_map.get("CleanID") or "").strip()
+
+        if smart_area is None or not clean_id:
+            rec = await _record()
+            if smart_area is None:
+                if not rec:
+                    raise BotslabCommandError(
+                        "Cannot clean rooms: no live map or clean record available from 360 cloud"
+                    )
+                raw_area = rec.get("smartArea")
+                if isinstance(raw_area, dict) and raw_area.get("value"):
+                    smart_area = raw_area
+                    source = "clean_record"
+            if not clean_id and rec:
+                clean_id = str(rec.get("cleanId") or "").strip()
+
+        if not isinstance(smart_area, dict) or not smart_area.get("value"):
+            raise BotslabCommandError(
+                "Room partitioning (smartArea) is not supported by 360 S6 / legacy firmware. "
+                "Please use full cleaning or zone cleaning (clean_zone) instead."
+            )
+        if not clean_id:
+            clean_id = f"{sn}-{int(time.time())}"
+        return smart_area, clean_id, source
+
     async def _clean_rooms_legacy_360(
         self,
         sn: str,
@@ -662,25 +735,13 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         """Start room cleaning on legacy Qihoo 360 robot using /clean/record/setAreaAndCleaning."""
         int_room_ids: list[int] = []
         for r in room_ids:
-            try:
-                rid = int(str(r).strip())
-                if rid not in int_room_ids:
-                    int_room_ids.append(rid)
-            except (ValueError, TypeError):
-                continue
+            rid = self._coerce_room_id(r)
+            if rid is not None and rid not in int_room_ids:
+                int_room_ids.append(rid)
         if not int_room_ids:
             raise BotslabCommandError(f"No valid integer room IDs for legacy 360: {room_ids}")
 
-        record = await self.target.get_latest_clean_record(sn)
-        if not record:
-            raise BotslabCommandError("Cannot clean rooms: no clean record available from 360 cloud")
-
-        smart_area = record.get("smartArea")
-        if not isinstance(smart_area, dict) or not smart_area.get("value"):
-            raise BotslabCommandError(
-                "Room partitioning (smartArea) is not supported by 360 S6 / legacy firmware. "
-                "Please use full cleaning or zone cleaning (clean_zone) instead."
-            )
+        smart_area, clean_id, source = await self._legacy_room_clean_source(sn)
 
         try:
             repeats = max(1, int(repeat_times or 1))
@@ -691,16 +752,24 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         area_setting["activeIds"] = int_room_ids
         area_setting["cleanTimes"] = repeats
 
+        selected = set(int_room_ids)
         for room in area_setting.get("value", []):
-            rid = room.get("id")
-            if rid in int_room_ids:
+            if not isinstance(room, dict):
+                continue
+            rid = self._coerce_room_id(room.get("id"))
+            if rid is None:
+                continue
+            room["id"] = rid
+            if rid in selected:
+                room["active"] = "normal"
                 room["cleanTimes"] = repeats
                 if fan_speed and fan_speed in FAN_SPEEDS_HA_TO_360:
                     room["windMode"] = FAN_SPEEDS_HA_TO_360[fan_speed]
                 if water_level and water_level in WATER_LEVEL_TO_INT:
                     room["waterPump"] = WATER_LEVEL_TO_INT[water_level]
+            else:
+                room["active"] = None
 
-        clean_id = str(record.get("cleanId") or f"{sn}-{int(time.time())}")
         task_id = str(uuid.uuid4())
         area_str = json.dumps(area_setting, separators=(",", ":"))
 
@@ -737,9 +806,11 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         self.target._check_360_errno(res, "setAreaAndCleaning")
         self._legacy_cached_status[sn] = STATUS_CLEANING
         _LOGGER.info(
-            "Legacy 360 room cleaning started successfully on %s for rooms %s",
+            "Legacy 360 room cleaning started successfully on %s for rooms %s (source=%s, cleanId=%s)",
             sn,
             int_room_ids,
+            source,
+            clean_id,
         )
 
     async def _clean_zone_legacy_360(
