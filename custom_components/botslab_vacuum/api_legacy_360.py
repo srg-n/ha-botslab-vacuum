@@ -18,6 +18,8 @@ from .api_base import (
     working_status_to_state,
 )
 from .const import (
+    AREA_ACTIVE_DEPTH,
+    AREA_ACTIVE_NORMAL,
     AUTH_EXPIRED_ERRNOS_360,
     BATTERY_KEYS_360,
     EP_360_CMD_SEND,
@@ -837,13 +839,14 @@ class BotslabLegacy360Client(BotslabBaseApiClient):
         except (ValueError, TypeError):
             repeats = 1
 
+        area_active = AREA_ACTIVE_DEPTH if repeats >= 2 else AREA_ACTIVE_NORMAL
         areas = []
         for i, z in enumerate(zones):
             x1, y1, x2, y2 = int(z[0]), int(z[1]), int(z[2]), int(z[3])
             vertices = [[x1, y1], [x1, y2], [x2, y2], [x2, y1]]
             areas.append({
                 "vertexs": vertices,
-                "active": "normal",
+                "active": area_active,
                 "name": f"Area {i + 1}",
                 "tag": "",
                 "id": i + 1,

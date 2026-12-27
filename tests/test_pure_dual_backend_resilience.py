@@ -1103,7 +1103,7 @@ def test_modern_clean_rooms_repeat_times_and_rooms_config() -> None:
 
 
 def test_legacy_360_clean_zone_propagates_repeat_times() -> None:
-    """Legacy 360 _clean_zone_legacy_360 sets cleanTimes and globalCleanTimes from repeat_times."""
+    """Legacy 360 _clean_zone_legacy_360 sets active=depth for 2x and normal for 1x plus cleanTimes."""
     api = _make_legacy_api()
     api._legacy_live_maps["S6SN"] = {"mapId": 9876, "width": 10, "height": 10, "map": "AA"}
     sent_cmds: list[tuple[str, str, dict]] = []
@@ -1113,10 +1113,15 @@ def test_legacy_360_clean_zone_propagates_repeat_times() -> None:
         return {"errno": 0}
 
     api.send_legacy_360_cmd = fake_send_cmd  # type: ignore[method-assign]
+    asyncio.run(api._legacy_client._clean_zone_legacy_360("S6SN", [[100, 200, 300, 400]], repeat_times=1))
     asyncio.run(api._legacy_client._clean_zone_legacy_360("S6SN", [[100, 200, 300, 400]], repeat_times=2))
 
-    assert len(sent_cmds) == 1
-    sn, info_type, payload = sent_cmds[0]
+    assert len(sent_cmds) == 2
+    _, _, payload_1x = sent_cmds[0]
+    assert payload_1x["cmds"][0]["data"]["extraAreas"][0]["active"] == "normal"
+    assert payload_1x["cmds"][0]["data"]["extraAreas"][0]["cleanTimes"] == 1
+
+    sn, info_type, payload = sent_cmds[1]
     assert sn == "S6SN"
     assert info_type == INFO_360_COMPOSITE
     cmd_21023 = payload["cmds"][0]
@@ -1124,7 +1129,7 @@ def test_legacy_360_clean_zone_propagates_repeat_times() -> None:
     assert cmd_21023["infoType"] == "21023"
     assert cmd_21023["data"]["cleanTimes"] == 2
     assert cmd_21023["data"]["extraAreas"][0]["cleanTimes"] == 2
-    assert cmd_21023["data"]["extraAreas"][0]["active"] == "normal"
+    assert cmd_21023["data"]["extraAreas"][0]["active"] == "depth"
     assert cmd_21005["infoType"] == "21005"
     assert cmd_21005["data"]["mode"] == "reAppointClean"
     assert cmd_21005["data"]["globalCleanTimes"] == 2
